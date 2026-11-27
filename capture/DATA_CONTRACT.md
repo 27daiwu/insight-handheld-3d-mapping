@@ -4,7 +4,7 @@
 This version puts the **official vendor specification, the fw 2.1.5 measurements, the verification status and the data sources in one document**.
 Machine-readable twin: `config/topics_v2.1.5.yaml` → `spec:` (the tables in §5 and §8 are *generated* from it and checked by `tests/test_contract_consistency.py`).
 
-Manifest `schema_version` is still **`0.2-draft`**: this revision changes the documentation of the data, not the manifest fields (§3).
+Manifest `schema_version` is **`0.3-draft`** (additive: `contract_snapshot`, `measured_mean_rate_hz`; §3). Dataset deliverables (quality report, checksums, contract snapshot) are specified in §2.
 
 ## 0. How to read this document
 Status marks (kept from v0.2, unchanged meaning):
@@ -29,11 +29,31 @@ Source codes (full list with file paths in §5.6): **D0** = vendor guide v1.2.0,
 | link | USB CDC-NCM, 169.254.10.1 (camera) ↔ 169.254.10.2 (host); no usbipd needed | [V] |
 | Depth default | **enabled** on the tested unit (`/api/deep-flow enabled=true`); the tool never toggles it | [O] |
 
-## 2. Session directory (written by `insight-capture record`)
-`$INSIGHT_DATA_ROOT/<YYYYmmdd_HHMMSS>_<name>/`: `bag/` (rosbag2 sqlite3, CDR, split at 2 GiB, `metadata.yaml`), `manifest.json`, `plan.json`, `preflight.json`, `session.json` (live state/heartbeat), `diagnostics.json` (after `inspect`), `recorder.log`. A session directory is never reused; `ACTIVE` in the root marks the running session.
+## 2. Session directory and dataset deliverables (written by `insight-capture record`; delivery added 2026-11-27)
+`$INSIGHT_DATA_ROOT/<YYYYmmdd_HHMMSS>_<name>/`
 
-## 3. manifest.json (schema_version `0.2-draft`)
-`schema_version, session_id, status(recording|complete|stopped_abnormal|recovered|finalize_failed), stop_reason, tool{name,version,git}, host{os,kernel,hostname,python,wsl,ros{…}}, camera{model, firmware, firmware_baseline, profile, profile_verified, prefix, api_snapshot{firmware, software, product, color_format, stereo_format, stereo_hdr, depth_enabled, time_sync_enabled, time_synced, ros_domain_id, dds_type, camera_wall_clock_epoch, temperature_c, uptime}}, time{start_utc,start_wall_ns,end_utc,first_msg_recv_ns,last_msg_recv_ns,duration_s}, depth{enabled,note}, topics[{role,name,type,required,reference_hz,frame_id,count,recv/stamp first/last ns,measured_stamp_rate_hz (median-period),measured_mean_rate_hz (delivered),est_missing_msgs,bytes}], bag{…}, disk{…}, preflight{…}, events[]`.
+| file | content | written by / when |
+|---|---|---|
+| `bag/` | **raw recording: rosbag2, sqlite3 storage, CDR**, split at 2 GiB (`bag_N.db3`, `metadata.yaml`). **Not MCAP** — no MCAP plugin exists in this ROS install and none was ever used by the recorder. Messages are stored exactly as received; no preview or derived image is ever stored here | recorder, during recording |
+| `manifest.json` | dataset description (§3) | at start; finalised at stop |
+| `plan.json`, `preflight.json` | what was asked / preflight report at start | start |
+| `session.json` | live state + heartbeat (status, pids, bag bytes, free disk, events) | supervisor |
+| `recorder.log`, `supervisor.out`, `deliver.out` | logs | |
+| `contract/DATA_CONTRACT.md`, `contract/topics_v2.1.5.yaml` | **copies of the contract and the topic profile this session was recorded under** (taken at record start; SHA-256 in `manifest.contract_snapshot`) | `record` start |
+| `quality_report.json` | automatic dataset check (below) | delivery process after a **complete** recording |
+| `SHA256SUMS` | `sha256sum -c`-compatible checksums of every file in the session directory except `SHA256SUMS`, `delivery.json`, `ACTIVE` | delivery process |
+| `delivery.json` | `{status: running|complete|failed, started, ended, quality, verify_ok}` | delivery process |
+| `diagnostics.json` | continuity diagnostics (written by `inspect`) | on demand |
+
+* **Delivery runs in a separate detached process** after the recorder has exited (it waits for the supervisor to finish), so it cannot delay or break a recording. For crashed/abnormal sessions run `insight-capture inspect --repair` and then `insight-capture deliver <session>`. `deliver --verify` re-checks `SHA256SUMS`; `inspect --repair` rewrites `manifest.json`, so run `deliver` again afterwards.
+* A session directory is never reused; `ACTIVE` in the root marks the running session.
+
+### 2.1 quality_report.json (schema `"1"`) — status `pass | warn | fail`
+`readability` (sqlite read of every message, `ros2 bag info`, metadata present) · `completeness` (required roles recorded with ≥ 1 message, manifest count == bag count for complete sessions, unplanned topics, depth state) · `streams` per topic (count, nominal Hz, **delivered Hz**, **count loss %**, gap events, interval percentiles, stamp jitter — definitions of §5.1) · `systemic_holes` (multi-topic holes; recv-only holes are a host-clock artefact, §4) · `sync` (stereo / RGB pairing) · `calibration` (CameraInfo present, K valid, principal point inside the image, size and frame_id equal the image — JPEG size read from its SOF header —, stereo baseline from `P[0,3]` vs `/tf_static` within 1 mm) · `unverified_semantics` (every field still **[?]** in §5: **consumers must not assume them**) · `findings[{level,id,msg}]`.
+`fail` = a required topic missing/empty, unreadable bag, manifest/bag count mismatch, invalid calibration, multi-topic holes with missing data. `warn` = loss above tolerance (including the known Depth shortfall, annotated DEV-DEPTH-RATE), jitter, depth not recorded, host-clock holes, incomplete session, missing metadata. The report **interprets nothing that is [?]**: Depth unit, VIO pose definition and IMU axes are listed, not used.
+
+## 3. manifest.json (schema_version `0.3-draft`)
+`schema_version, session_id, status(recording|complete|stopped_abnormal|recovered|finalize_failed), stop_reason, tool{name,version,git}, host{os,kernel,hostname,python,wsl,ros{…}}, camera{model, firmware, firmware_baseline, profile, profile_verified, prefix, api_snapshot{firmware, software, product, color_format, stereo_format, stereo_hdr, depth_enabled, time_sync_enabled, time_synced, ros_domain_id, dds_type, camera_wall_clock_epoch, temperature_c, uptime}}, time{start_utc,start_wall_ns,end_utc,first_msg_recv_ns,last_msg_recv_ns,duration_s}, depth{enabled,note}, topics[{role,name,type,required,reference_hz,frame_id,count,recv/stamp first/last ns,measured_stamp_rate_hz (median-period),measured_mean_rate_hz (delivered),est_missing_msgs,bytes}], bag{…}, disk{…}, preflight{…}, contract_snapshot{dir, files{name{sha256,bytes,source}}}, events[]`.
 `firmware` is read from the camera's web API (GET only) and falls back to `--firmware`. Field set [V]; stability of the vendor API [?].
 `measured_mean_rate_hz` (new in tool, additive) is the delivered rate of §5.1; `measured_stamp_rate_hz` is the median-period rate and **must not be used to judge rate or loss** (it reports 15.0 Hz for a depth stream that delivers 13.1 Hz).
 
@@ -180,5 +200,6 @@ Empty topics (publisher exists, 0 messages in every run, not in the guides): `in
 | 12 | The two guide versions disagree (VIO 30 vs 15 Hz; `/static_tf` vs `/tf_static`): which is current? | vendor |
 
 ## 10. Change log
+* **v0.3 addendum (2026-11-27, capture workbench)**: §2 now specifies the dataset deliverables (`quality_report.json`, `SHA256SUMS`, `delivery.json`, `contract/` snapshot) and states that the raw store is rosbag2 **sqlite3, not MCAP**; manifest `schema_version` 0.3-draft (additive fields). No status in §5 changed.
 * **v0.3 (2026-11-27)**: official v1.2.0/v1.2.1 added next to the fw 2.1.5 measurements; per-field status and source codes; delivered-rate and count-loss definitions (VIO "0.15–0.4 % loss" in earlier notes was the gap-based estimate; by count 0.056/0.100 %); deviations table; generated tables + consistency tests. No status was raised from a document.
 * v0.2 (2026-11-26): first version from real 2.1.5 data.

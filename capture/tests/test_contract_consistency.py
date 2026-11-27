@@ -271,3 +271,16 @@ def test_raw_evidence_and_history_are_preserved():
     for line in sums.splitlines():
         digest, path = line.split()
         assert hashlib.sha256((REP / "vendor_docs" / path).read_bytes()).hexdigest() == digest, path
+
+
+def test_raw_store_is_stated_as_sqlite_not_mcap_everywhere():
+    readme = (CAP / "README.md").read_text()
+    assert "Not MCAP" in MD and "sqlite3" in MD and "not MCAP" in readme
+    from insight_capture import recorder
+    import inspect
+    assert '"-s", "sqlite3"' in inspect.getsource(recorder.supervise)          # what the recorder really uses
+
+
+def test_dataset_deliverables_are_documented_in_the_contract():
+    for token in ("quality_report.json", "SHA256SUMS", "delivery.json", "contract/DATA_CONTRACT.md", "contract_snapshot", "unverified_semantics", "0.3-draft"):
+        assert token in MD, token

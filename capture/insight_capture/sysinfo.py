@@ -123,3 +123,11 @@ def timesync_info() -> dict:
     rc2, act = run(["systemctl", "is-active", "systemd-timesyncd"], 3)
     d["timesyncd_active"] = act.strip() == "active"
     return d
+
+
+def open_folder_command(path: str) -> list[str] | None:
+    """Pure function (tested). WSL2 -> explorer.exe via wslpath; Linux desktop -> xdg-open."""
+    if shutil.which("explorer.exe") and shutil.which("wslpath"):
+        win = subprocess.run(["wslpath", "-w", path], capture_output=True, text=True, timeout=5).stdout.strip()
+        return ["explorer.exe", win] if win else None
+    return ["xdg-open", path] if shutil.which("xdg-open") else None

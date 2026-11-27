@@ -1,0 +1,156 @@
+{
+ "victim": "monitor",
+ "signal": "KILL",
+ "udp_only": false,
+ "source": "simulator",
+ "windows": {
+  "before_victim": {
+   "imu": {
+    "span_s": 11.3,
+    "count": 4540,
+    "loss_pct": 0.021,
+    "gap_events": 1,
+    "max_gap_ms": 5.369
+   },
+   "vio_100hz": {
+    "span_s": 11.3,
+    "count": 1135,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 11.3,
+    "count": 341,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 11.3,
+    "count": 340,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 11.3,
+    "count": 170,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "victim_running": {
+   "imu": {
+    "span_s": 23.0,
+    "count": 9164,
+    "loss_pct": 0.467,
+    "gap_events": 17,
+    "max_gap_ms": 24.672
+   },
+   "vio_100hz": {
+    "span_s": 23.0,
+    "count": 2302,
+    "loss_pct": 0,
+    "gap_events": 4,
+    "max_gap_ms": 18.642
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 23.0,
+    "count": 690,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 23.0,
+    "count": 690,
+    "loss_pct": 0,
+    "gap_events": 1,
+    "max_gap_ms": 65.465
+   },
+   "depth/image_rect_raw": {
+    "span_s": 23.0,
+    "count": 346,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "after_signal_0_25s": {
+   "imu": {
+    "span_s": 25.0,
+    "count": 9937,
+    "loss_pct": 0.627,
+    "gap_events": 20,
+    "max_gap_ms": 23.78
+   },
+   "vio_100hz": {
+    "span_s": 25.0,
+    "count": 2500,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 25.0,
+    "count": 750,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 25.0,
+    "count": 750,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 24.9,
+    "count": 375,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "after_signal_25s_plus": {
+   "imu": {
+    "span_s": 20.6,
+    "count": 8240,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "vio_100hz": {
+    "span_s": 20.6,
+    "count": 2060,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 20.6,
+    "count": 618,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 20.6,
+    "count": 618,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 20.5,
+    "count": 309,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  }
+ }
+}

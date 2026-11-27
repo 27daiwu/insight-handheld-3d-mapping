@@ -1,0 +1,9 @@
+{
+  "status": "complete",
+  "started": "2026-11-27T06:49:20.916+00:00",
+  "ended": "2026-11-27T06:49:43.014+00:00",
+  "quality": "warn",
+  "sha256sums_files": 17,
+  "verify_ok": true,
+  "findings": 2
+}

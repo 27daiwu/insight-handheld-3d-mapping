@@ -1,0 +1,316 @@
+{
+  "contract": "DATA_CONTRACT (provisional, see capture/DATA_CONTRACT.md)",
+  "schema_version": "0.3-draft",
+  "session_id": "20261127_144355_acc0long",
+  "status": "complete",
+  "stop_reason": "duration_reached",
+  "tool": {
+    "name": "insight-capture",
+    "version": "0.1.0",
+    "git": "23af6d0"
+  },
+  "host": {
+    "hostname": "unitree",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "python": "3.10.12",
+    "os": "Ubuntu 22.04.5 LTS",
+    "wsl": true,
+    "ros": {
+      "distro": "humble",
+      "domain_id": "134",
+      "localhost_only": "1",
+      "rmw_env": null,
+      "rmw_effective": "rmw_fastrtps_cpp (Humble default)",
+      "fastdds_profile": null,
+      "ros2_cli": "/opt/ros/humble/bin/ros2",
+      "ament_prefix": "/opt/ros/humble"
+    }
+  },
+  "camera": {
+    "model": "Insight 9",
+    "firmware": "sim",
+    "firmware_baseline": "2.1.5",
+    "profile": "insight9-v2.1.5",
+    "profile_verified": false,
+    "prefix": "/camera/camera",
+    "api_snapshot": null
+  },
+  "time": {
+    "start_utc": "2026-11-27T06:43:55.714+00:00",
+    "start_wall_ns": 1795761835714915650,
+    "end_utc": "2026-11-27T06:49:20.752+00:00",
+    "duration_s": 304.955,
+    "note": "bag timestamps (t_recv) are host receive times; header.stamp are untouched camera stamps. Both are preserved.",
+    "first_msg_recv_ns": 1795761836822824577,
+    "last_msg_recv_ns": 1795762141777487905
+  },
+  "depth": {
+    "enabled": true,
+    "note": null
+  },
+  "topics": [
+    {
+      "role": "rgb",
+      "name": "/camera/camera/color/image_rect_raw/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_rgb",
+      "count": 9147,
+      "recv_first_ns": 1795761836849101681,
+      "recv_last_ns": 1795762141749090756,
+      "stamp_first_ns": 81959770694707,
+      "stamp_last_ns": 82264670711494,
+      "measured_stamp_rate_hz": 29.997,
+      "measured_mean_rate_hz": 29.997,
+      "measured_recv_rate_hz": 29.997,
+      "est_missing_msgs": 3,
+      "bytes": 1966705617
+    },
+    {
+      "role": "stereo_left",
+      "name": "/camera/camera/infra1/image_rect_raw",
+      "type": "sensor_msgs/msg/Image",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_left",
+      "count": 9145,
+      "recv_first_ns": 1795761836823437578,
+      "recv_last_ns": 1795762141754891629,
+      "stamp_first_ns": 81959743079616,
+      "stamp_last_ns": 82264676377377,
+      "measured_stamp_rate_hz": 30.001,
+      "measured_mean_rate_hz": 29.987,
+      "measured_recv_rate_hz": 29.987,
+      "est_missing_msgs": 6,
+      "bytes": 3184508480
+    },
+    {
+      "role": "stereo_right",
+      "name": "/camera/camera/infra2/image_rect_raw",
+      "type": "sensor_msgs/msg/Image",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_right",
+      "count": 9145,
+      "recv_first_ns": 1795761836823889906,
+      "recv_last_ns": 1795762141755202152,
+      "stamp_first_ns": 81959743079616,
+      "stamp_last_ns": 82264676377377,
+      "measured_stamp_rate_hz": 30.001,
+      "measured_mean_rate_hz": 29.987,
+      "measured_recv_rate_hz": 29.987,
+      "est_missing_msgs": 6,
+      "bytes": 3184508480
+    },
+    {
+      "role": "depth",
+      "name": "/camera/camera/depth/image_rect_raw",
+      "type": "sensor_msgs/msg/Image",
+      "pub_count": 1,
+      "reference_hz": 15.0,
+      "required": false,
+      "frame_id": "camera_camera_depth",
+      "count": 4574,
+      "recv_first_ns": 1795761836889581205,
+      "recv_last_ns": 1795762141754806120,
+      "stamp_first_ns": 81959799209073,
+      "stamp_last_ns": 82264665844093,
+      "measured_stamp_rate_hz": 15.0,
+      "measured_mean_rate_hz": 15.0,
+      "measured_recv_rate_hz": 15.0,
+      "est_missing_msgs": 3,
+      "bytes": 3185260416
+    },
+    {
+      "role": "imu",
+      "name": "/camera/camera/imu",
+      "type": "sensor_msgs/msg/Imu",
+      "pub_count": 1,
+      "reference_hz": 400.0,
+      "required": true,
+      "frame_id": "camera_camera_imu_optical",
+      "count": 121588,
+      "recv_first_ns": 1795761836823484611,
+      "recv_last_ns": 1795762141777487905,
+      "stamp_first_ns": 81959739480051,
+      "stamp_last_ns": 82264699337170,
+      "measured_stamp_rate_hz": 400.034,
+      "measured_mean_rate_hz": 398.698,
+      "measured_recv_rate_hz": 398.706,
+      "est_missing_msgs": 421,
+      "bytes": 41339920
+    },
+    {
+      "role": "vio",
+      "name": "/camera/camera/vio_100hz",
+      "type": "geometry_msgs/msg/PoseStamped",
+      "pub_count": 1,
+      "reference_hz": 100.0,
+      "required": true,
+      "frame_id": "world",
+      "count": 30463,
+      "recv_first_ns": 1795761836822869345,
+      "recv_last_ns": 1795762141776016509,
+      "stamp_first_ns": 81959737915323,
+      "stamp_last_ns": 82264697839619,
+      "measured_stamp_rate_hz": 100.001,
+      "measured_mean_rate_hz": 99.889,
+      "measured_recv_rate_hz": 99.891,
+      "est_missing_msgs": 40,
+      "bytes": 2558892
+    },
+    {
+      "role": "rgb_info",
+      "name": "/camera/camera/color/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_rgb",
+      "count": 9147,
+      "recv_first_ns": 1795761836849125607,
+      "recv_last_ns": 1795762141749133730,
+      "stamp_first_ns": 81959770694707,
+      "stamp_last_ns": 82264670711494,
+      "measured_stamp_rate_hz": 29.997,
+      "measured_mean_rate_hz": 29.997,
+      "measured_recv_rate_hz": 29.997,
+      "est_missing_msgs": 3,
+      "bytes": 3439272
+    },
+    {
+      "role": "stereo_left_info",
+      "name": "/camera/camera/infra1/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_left",
+      "count": 9145,
+      "recv_first_ns": 1795761836823474811,
+      "recv_last_ns": 1795762141754902144,
+      "stamp_first_ns": 81959743079616,
+      "stamp_last_ns": 82264676377377,
+      "measured_stamp_rate_hz": 30.001,
+      "measured_mean_rate_hz": 29.987,
+      "measured_recv_rate_hz": 29.987,
+      "est_missing_msgs": 6,
+      "bytes": 3438520
+    },
+    {
+      "role": "stereo_right_info",
+      "name": "/camera/camera/infra2/camera_info",
+      "type": "sensor_msgs/msg/CameraInfo",
+      "pub_count": 1,
+      "reference_hz": 30.0,
+      "required": true,
+      "frame_id": "camera_camera_right",
+      "count": 9145,
+      "recv_first_ns": 1795761836822824577,
+      "recv_last_ns": 1795762141755233964,
+      "stamp_first_ns": 81959743079616,
+      "stamp_last_ns": 82264676377377,
+      "measured_stamp_rate_hz": 30.001,
+      "measured_mean_rate_hz": 29.987,
+      "measured_recv_rate_hz": 29.987,
+      "est_missing_msgs": 6,
+      "bytes": 3438520
+    },
+    {
+      "role": "tf_static",
+      "name": "/tf_static",
+      "type": "tf2_msgs/msg/TFMessage",
+      "pub_count": 1,
+      "reference_hz": null,
+      "required": true,
+      "frame_id": null,
+      "count": 1,
+      "recv_first_ns": 1795761836829697777,
+      "recv_last_ns": 1795761836829697777,
+      "stamp_first_ns": null,
+      "stamp_last_ns": null,
+      "measured_stamp_rate_hz": null,
+      "measured_mean_rate_hz": null,
+      "measured_recv_rate_hz": null,
+      "est_missing_msgs": null,
+      "bytes": 580
+    }
+  ],
+  "bag": {
+    "dir": "bag",
+    "storage": "sqlite3",
+    "max_bag_size": 2147483648,
+    "files": [
+      {
+        "name": "bag_0.db3",
+        "size": 2148438016
+      },
+      {
+        "name": "bag_1.db3",
+        "size": 2147659776
+      },
+      {
+        "name": "bag_2.db3",
+        "size": 2147643392
+      },
+      {
+        "name": "bag_3.db3",
+        "size": 2147696640
+      },
+      {
+        "name": "bag_4.db3",
+        "size": 2147745792
+      },
+      {
+        "name": "bag_5.db3",
+        "size": 870174720
+      }
+    ],
+    "size_bytes": 11609364771,
+    "metadata_present": true,
+    "recorder_rc": 0
+  },
+  "disk": {
+    "path": "/home/hebe/insight_data/acceptance",
+    "free_gb_start": 966.96,
+    "min_free_gb": 5.0,
+    "free_gb_end": 955.35
+  },
+  "preflight": {
+    "exit_code": 1,
+    "warnings": [
+      "Firmware sim differs from baseline 2.1.5",
+      "USB: no /dev/bus/usb (WSL2 without USB passthrough)",
+      "Topic profile is not verified against v2.1.4",
+      "depth: 21 msgs, 11.111 Hz delivered (median-period 14.997 Hz) (recv 11.111), drops~7, 8.12 MB/s",
+      "Device header stamps are not host wall-clock (receive - stamp ≈ 1.8e+09 s on all 9 stamped topics)",
+      "TF: 5 edges, data frames ['camera_camera_depth', 'camera_camera_imu_optical', 'camera_camera_left', 'camera_camera_rgb', 'camera_camera_right', 'world']"
+    ]
+  },
+  "events": [
+    {
+      "t": "2026-11-27T06:43:55.823+00:00",
+      "level": "info",
+      "msg": "started: ros2 bag record -o /home/hebe/insight_data/acceptance/20261127_144355_acc0long/bag -s sqlite3 -b 2147483648 --max-cache-size 268435456 --include-unpublished-topics /camera/camera/color/image_rect_raw/compressed /camera/camera/infra1/image_rect_raw /camera/camera/infra2/image_rect_raw /camera/camera/depth/image_rect_raw /camera/camera/imu /camera/camera/vio_100hz /camera/camera/color/camera_info /camera/camera/infra1/camera_info /camera/camera/infra2/camera_info /tf_static"
+    }
+  ],
+  "contract_snapshot": {
+    "dir": "contract",
+    "files": {
+      "DATA_CONTRACT.md": {
+        "sha256": "5db694495a2ca82dc78e5928eec5d71d67f7d4cc82137fb6bbff11867b70de10",
+        "bytes": 27421,
+        "source": "/home/hebe/insight-handheld-3d-mapping/capture/DATA_CONTRACT.md"
+      },
+      "topics_v2.1.5.yaml": {
+        "sha256": "452c036836e086888a431b74b979ffab75cba0f13c9d3cadcb63214c66fe96fa",
+        "bytes": 26694,
+        "source": "/home/hebe/insight-handheld-3d-mapping/capture/config/topics_v2.1.5.yaml"
+      }
+    }
+  }
+}

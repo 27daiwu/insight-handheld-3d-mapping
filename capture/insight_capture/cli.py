@@ -65,6 +65,28 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--remap-prefix", help="republish camera topics under another prefix")
     s.add_argument("--dry-run", action="store_true")
 
+    s = sub.add_parser("monitor", help="live dashboard (separate read-only process): http://127.0.0.1:8080")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8080)
+    s.add_argument("--prefix", help="camera topic prefix (default: auto-discover from the profile)")
+    s.add_argument("--preview-hz", type=float, default=10.0, help="max preview frames/s kept per image stream (statistics always see every message)")
+    s.add_argument("--no-preview", action="store_true", help="start with image preview paused")
+    s.add_argument("--nice", type=int, default=10)
+    s.add_argument("--light", action="store_true", help="statistics only for the small topics (imu, vio, camera_info, tf): never subscribe to image/depth streams (no previews)")
+    s.add_argument("--allow-remote", action="store_true", help="allow binding a non-loopback address (exposes live data)")
+
+    s = sub.add_parser("deliver", help="(re)generate quality_report.json + SHA256SUMS for a finished session, or --verify it")
+    s.add_argument("session", nargs="?")
+    s.add_argument("--verify", action="store_true", help="only verify SHA256SUMS and the delivery files")
+    s.add_argument("--json", action="store_true")
+
+    s = sub.add_parser("open", help="open the dataset folder in the file manager")
+    s.add_argument("session", nargs="?")
+    s.add_argument("--print-only", action="store_true")
+
+    s = sub.add_parser("_deliver")
+    s.add_argument("session_dir")
+
     s = sub.add_parser("_supervise")
     s.add_argument("session_dir")
     return p
@@ -91,6 +113,18 @@ def main(argv=None) -> int:
     if args.cmd == "replay":
         from .replay import replay
         return replay(args)
+    if args.cmd == "monitor":
+        from .monitor.main import run
+        return run(args)
+    if args.cmd == "deliver":
+        from .dataset import deliver_cli
+        return deliver_cli(args)
+    if args.cmd == "open":
+        from .dataset import open_cli
+        return open_cli(args)
+    if args.cmd == "_deliver":
+        from .dataset import deliver_background
+        return deliver_background(args.session_dir)
     if args.cmd == "_supervise":
         from .recorder import supervise
         return supervise(args.session_dir)

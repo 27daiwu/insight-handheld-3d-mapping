@@ -1,0 +1,458 @@
+[
+ {
+  "label": "acc0base",
+  "scenario": "base",
+  "source": "simulator",
+  "duration_s": 120,
+  "events": [],
+  "session": "/home/hebe/insight_data/acceptance/20261127_143340_acc0base",
+  "recorder_cpu_pct": 21.1,
+  "delivery": {
+   "status": "complete",
+   "started": "2026-11-27T06:35:42.221+00:00",
+   "ended": "2026-11-27T06:35:51.056+00:00",
+   "quality": "pass",
+   "sha256sums_files": 14,
+   "verify_ok": true,
+   "findings": 0
+  },
+  "manifest_status": "complete",
+  "stop_reason": "duration_reached",
+  "bag_gb": 4.577,
+  "write_MBps": 38.1,
+  "quality_status": "pass",
+  "findings": [],
+  "streams": {
+   "rgb": {
+    "count": 3605,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.2766,
+    "max_interval_ms": 44.78
+   },
+   "stereo_left": {
+    "count": 3606,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0619,
+    "max_interval_ms": 33.785
+   },
+   "stereo_right": {
+    "count": 3605,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0619,
+    "max_interval_ms": 33.785
+   },
+   "depth": {
+    "count": 1803,
+    "delivered_hz": 15.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0791,
+    "max_interval_ms": 67.878
+   },
+   "imu": {
+    "count": 48062,
+    "delivered_hz": 399.875,
+    "count_loss_pct": 0.031,
+    "gap_events": 5,
+    "stamp_jitter_ms": 0.1111,
+    "max_interval_ms": 15.012
+   },
+   "vio": {
+    "count": 12019,
+    "delivered_hz": 100.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 1,
+    "stamp_jitter_ms": 0.1212,
+    "max_interval_ms": 16.373
+   },
+   "rgb_info": {
+    "count": 3605,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.2766,
+    "max_interval_ms": 44.78
+   },
+   "stereo_left_info": {
+    "count": 3606,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0619,
+    "max_interval_ms": 33.785
+   },
+   "stereo_right_info": {
+    "count": 3606,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0619,
+    "max_interval_ms": 33.785
+   }
+  },
+  "systemic_holes": {
+   "systemic_events": 0,
+   "recv_only_events": 0,
+   "data_loss_events": 0,
+   "period_s": null
+  },
+  "sha256sum_c_rc": 0
+ },
+ {
+  "label": "acc1monitor",
+  "scenario": "monitor",
+  "source": "simulator",
+  "duration_s": 120,
+  "events": [
+   {
+    "t": 0.0,
+    "event": "monitor started"
+   },
+   {
+    "t": 4.0,
+    "event": "browser client started"
+   }
+  ],
+  "session": "/home/hebe/insight_data/acceptance/20261127_143612_acc1monitor",
+  "client": {
+   "requests": 2956,
+   "errors": 0,
+   "MB": 274.5,
+   "lat_ms_p50": 5.1,
+   "lat_ms_p99": 22.8
+  },
+  "recorder_cpu_pct": 20.1,
+  "monitor_cpu_pct": 39.5,
+  "monitor_rss_mb_max": 107.8,
+  "delivery": {
+   "status": "complete",
+   "started": "2026-11-27T06:38:14.581+00:00",
+   "ended": "2026-11-27T06:38:24.128+00:00",
+   "quality": "pass",
+   "sha256sums_files": 14,
+   "verify_ok": true,
+   "findings": 0
+  },
+  "manifest_status": "complete",
+  "stop_reason": "duration_reached",
+  "bag_gb": 4.565,
+  "write_MBps": 38.1,
+  "quality_status": "pass",
+  "findings": [],
+  "streams": {
+   "rgb": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0954,
+    "max_interval_ms": 36.458
+   },
+   "stereo_left": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.3861,
+    "max_interval_ms": 49.052
+   },
+   "stereo_right": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.3861,
+    "max_interval_ms": 49.052
+   },
+   "depth": {
+    "count": 1798,
+    "delivered_hz": 15.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0575,
+    "max_interval_ms": 67.207
+   },
+   "imu": {
+    "count": 47928,
+    "delivered_hz": 399.833,
+    "count_loss_pct": 0.042,
+    "gap_events": 6,
+    "stamp_jitter_ms": 0.1575,
+    "max_interval_ms": 29.934
+   },
+   "vio": {
+    "count": 11987,
+    "delivered_hz": 100.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0667,
+    "max_interval_ms": 11.312
+   },
+   "rgb_info": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0954,
+    "max_interval_ms": 36.458
+   },
+   "stereo_left_info": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.3861,
+    "max_interval_ms": 49.052
+   },
+   "stereo_right_info": {
+    "count": 3596,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.3861,
+    "max_interval_ms": 49.052
+   }
+  },
+  "systemic_holes": {
+   "systemic_events": 0,
+   "recv_only_events": 0,
+   "data_loss_events": 0,
+   "period_s": null
+  },
+  "sha256sum_c_rc": 0
+ },
+ {
+  "label": "acc2base",
+  "scenario": "base",
+  "source": "simulator",
+  "duration_s": 120,
+  "events": [],
+  "session": "/home/hebe/insight_data/acceptance/20261127_143844_acc2base",
+  "recorder_cpu_pct": 18.5,
+  "delivery": {
+   "status": "complete",
+   "started": "2026-11-27T06:40:46.373+00:00",
+   "ended": "2026-11-27T06:40:54.615+00:00",
+   "quality": "pass",
+   "sha256sums_files": 14,
+   "verify_ok": true,
+   "findings": 0
+  },
+  "manifest_status": "complete",
+  "stop_reason": "duration_reached",
+  "bag_gb": 4.586,
+  "write_MBps": 38.1,
+  "quality_status": "pass",
+  "findings": [],
+  "streams": {
+   "rgb": {
+    "count": 3612,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0515,
+    "max_interval_ms": 33.945
+   },
+   "stereo_left": {
+    "count": 3612,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0599,
+    "max_interval_ms": 33.743
+   },
+   "stereo_right": {
+    "count": 3612,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0599,
+    "max_interval_ms": 33.743
+   },
+   "depth": {
+    "count": 1806,
+    "delivered_hz": 15.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.7879,
+    "max_interval_ms": 90.259
+   },
+   "imu": {
+    "count": 48139,
+    "delivered_hz": 399.792,
+    "count_loss_pct": 0.052,
+    "gap_events": 3,
+    "stamp_jitter_ms": 0.2491,
+    "max_interval_ms": 54.981
+   },
+   "vio": {
+    "count": 12041,
+    "delivered_hz": 100.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0742,
+    "max_interval_ms": 13.37
+   },
+   "rgb_info": {
+    "count": 3612,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0515,
+    "max_interval_ms": 33.945
+   },
+   "stereo_left_info": {
+    "count": 3612,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0599,
+    "max_interval_ms": 33.743
+   },
+   "stereo_right_info": {
+    "count": 3613,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0599,
+    "max_interval_ms": 33.743
+   }
+  },
+  "systemic_holes": {
+   "systemic_events": 0,
+   "recv_only_events": 0,
+   "data_loss_events": 0,
+   "period_s": null
+  },
+  "sha256sum_c_rc": 0
+ },
+ {
+  "label": "acc3monitor",
+  "scenario": "monitor",
+  "source": "simulator",
+  "duration_s": 120,
+  "events": [
+   {
+    "t": 0.0,
+    "event": "monitor started"
+   },
+   {
+    "t": 4.0,
+    "event": "browser client started"
+   }
+  ],
+  "session": "/home/hebe/insight_data/acceptance/20261127_144114_acc3monitor",
+  "client": {
+   "requests": 2930,
+   "errors": 0,
+   "MB": 272.1,
+   "lat_ms_p50": 5.1,
+   "lat_ms_p99": 26.8
+  },
+  "recorder_cpu_pct": 19.4,
+  "monitor_cpu_pct": 40.1,
+  "monitor_rss_mb_max": 107.1,
+  "delivery": {
+   "status": "complete",
+   "started": "2026-11-27T06:43:15.746+00:00",
+   "ended": "2026-11-27T06:43:25.582+00:00",
+   "quality": "pass",
+   "sha256sums_files": 14,
+   "verify_ok": true,
+   "findings": 0
+  },
+  "manifest_status": "complete",
+  "stop_reason": "duration_reached",
+  "bag_gb": 4.545,
+  "write_MBps": 38.1,
+  "quality_status": "pass",
+  "findings": [],
+  "streams": {
+   "rgb": {
+    "count": 3582,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.057,
+    "max_interval_ms": 33.989
+   },
+   "stereo_left": {
+    "count": 3579,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0888,
+    "max_interval_ms": 35.945
+   },
+   "stereo_right": {
+    "count": 3579,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0888,
+    "max_interval_ms": 35.945
+   },
+   "depth": {
+    "count": 1791,
+    "delivered_hz": 15.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0513,
+    "max_interval_ms": 67.047
+   },
+   "imu": {
+    "count": 47708,
+    "delivered_hz": 399.933,
+    "count_loss_pct": 0.017,
+    "gap_events": 3,
+    "stamp_jitter_ms": 0.0886,
+    "max_interval_ms": 14.931
+   },
+   "vio": {
+    "count": 11929,
+    "delivered_hz": 100.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0596,
+    "max_interval_ms": 11.149
+   },
+   "rgb_info": {
+    "count": 3582,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.057,
+    "max_interval_ms": 33.989
+   },
+   "stereo_left_info": {
+    "count": 3579,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0888,
+    "max_interval_ms": 35.945
+   },
+   "stereo_right_info": {
+    "count": 3579,
+    "delivered_hz": 30.0,
+    "count_loss_pct": 0.0,
+    "gap_events": 0,
+    "stamp_jitter_ms": 0.0888,
+    "max_interval_ms": 35.945
+   }
+  },
+  "systemic_holes": {
+   "systemic_events": 0,
+   "recv_only_events": 0,
+   "data_loss_events": 0,
+   "period_s": null
+  },
+  "sha256sum_c_rc": 0
+ }
+]

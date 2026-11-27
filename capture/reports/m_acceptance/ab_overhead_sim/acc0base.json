@@ -1,0 +1,105 @@
+{
+ "label": "acc0base",
+ "scenario": "base",
+ "source": "simulator",
+ "duration_s": 120,
+ "events": [],
+ "session": "/home/hebe/insight_data/acceptance/20261127_143340_acc0base",
+ "recorder_cpu_pct": 21.1,
+ "delivery": {
+  "status": "complete",
+  "started": "2026-11-27T06:35:42.221+00:00",
+  "ended": "2026-11-27T06:35:51.056+00:00",
+  "quality": "pass",
+  "sha256sums_files": 14,
+  "verify_ok": true,
+  "findings": 0
+ },
+ "manifest_status": "complete",
+ "stop_reason": "duration_reached",
+ "bag_gb": 4.577,
+ "write_MBps": 38.1,
+ "quality_status": "pass",
+ "findings": [],
+ "streams": {
+  "rgb": {
+   "count": 3605,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.2766,
+   "max_interval_ms": 44.78
+  },
+  "stereo_left": {
+   "count": 3606,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.0619,
+   "max_interval_ms": 33.785
+  },
+  "stereo_right": {
+   "count": 3605,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.0619,
+   "max_interval_ms": 33.785
+  },
+  "depth": {
+   "count": 1803,
+   "delivered_hz": 15.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.0791,
+   "max_interval_ms": 67.878
+  },
+  "imu": {
+   "count": 48062,
+   "delivered_hz": 399.875,
+   "count_loss_pct": 0.031,
+   "gap_events": 5,
+   "stamp_jitter_ms": 0.1111,
+   "max_interval_ms": 15.012
+  },
+  "vio": {
+   "count": 12019,
+   "delivered_hz": 100.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 1,
+   "stamp_jitter_ms": 0.1212,
+   "max_interval_ms": 16.373
+  },
+  "rgb_info": {
+   "count": 3605,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.2766,
+   "max_interval_ms": 44.78
+  },
+  "stereo_left_info": {
+   "count": 3606,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.0619,
+   "max_interval_ms": 33.785
+  },
+  "stereo_right_info": {
+   "count": 3606,
+   "delivered_hz": 30.0,
+   "count_loss_pct": 0.0,
+   "gap_events": 0,
+   "stamp_jitter_ms": 0.0619,
+   "max_interval_ms": 33.785
+  }
+ },
+ "systemic_holes": {
+  "systemic_events": 0,
+  "recv_only_events": 0,
+  "data_loss_events": 0,
+  "period_s": null
+ },
+ "sha256sum_c_rc": 0
+}

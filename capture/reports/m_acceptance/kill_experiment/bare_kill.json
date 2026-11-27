@@ -1,0 +1,149 @@
+{
+ "victim": "bare",
+ "signal": "KILL",
+ "udp_only": false,
+ "source": "simulator",
+ "windows": {
+  "before_victim": {
+   "imu": {
+    "span_s": 11.7,
+    "count": 4689,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "vio_100hz": {
+    "span_s": 11.7,
+    "count": 1172,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 11.7,
+    "count": 352,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 11.7,
+    "count": 351,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 11.7,
+    "count": 176,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "victim_running": {
+   "imu": {
+    "span_s": 23.0,
+    "count": 9178,
+    "loss_pct": 0.326,
+    "gap_events": 8,
+    "max_gap_ms": 24.259
+   },
+   "vio_100hz": {
+    "span_s": 23.0,
+    "count": 2299,
+    "loss_pct": 0.131,
+    "gap_events": 3,
+    "max_gap_ms": 21.149
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 23.0,
+    "count": 691,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 23.0,
+    "count": 691,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 22.9,
+    "count": 345,
+    "loss_pct": 0.001,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "after_signal_0_25s": {
+   "imu": {
+    "span_s": 25.0,
+    "count": 9937,
+    "loss_pct": 0.64,
+    "gap_events": 13,
+    "max_gap_ms": 43.973
+   },
+   "vio_100hz": {
+    "span_s": 25.0,
+    "count": 2497,
+    "loss_pct": 0.12,
+    "gap_events": 2,
+    "max_gap_ms": 46.884
+   },
+   "infra1/image_rect_raw": {
+    "span_s": 0.2,
+    "count": 8,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 25.0,
+    "count": 750,
+    "loss_pct": 0,
+    "gap_events": 1,
+    "max_gap_ms": 54.26
+   },
+   "depth/image_rect_raw": {
+    "span_s": 24.9,
+    "count": 375,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  },
+  "after_signal_25s_plus": {
+   "imu": {
+    "span_s": 19.9,
+    "count": 7972,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "vio_100hz": {
+    "span_s": 19.9,
+    "count": 1993,
+    "loss_pct": 0.0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "color/image_rect_raw/compressed": {
+    "span_s": 19.9,
+    "count": 598,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   },
+   "depth/image_rect_raw": {
+    "span_s": 19.9,
+    "count": 299,
+    "loss_pct": 0,
+    "gap_events": 0,
+    "max_gap_ms": 0
+   }
+  }
+ }
+}

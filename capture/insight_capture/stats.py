@@ -121,3 +121,19 @@ def judge(stat: dict, nominal_hz: float | None, th: dict, clock_check: bool = Tr
     if nominal_hz and hz and hz < nominal_hz * th.get("min_rate_ratio", 0.9):
         f.append(("WARN", f"rate {hz:.1f} Hz below reference {nominal_hz:.1f} Hz"))
     return f
+
+
+def jpeg_size(b: bytes) -> tuple[int, int] | None:
+    """(width, height) from the first SOF marker WITHOUT decoding the image; None if not a JPEG."""
+    if b[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            return None
+        mk = b[i + 1]
+        if mk in (0xC0, 0xC1, 0xC2):
+            h, w = struct.unpack(">HH", b[i + 5:i + 9])
+            return w, h
+        i += 2 + struct.unpack(">H", b[i + 2:i + 4])[0]
+    return None

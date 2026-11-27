@@ -1,0 +1,514 @@
+{
+  "schema": "1",
+  "generated_utc": "2026-11-27T06:49:20.967+00:00",
+  "tool": {
+    "name": "insight-capture",
+    "version": "0.1.0"
+  },
+  "session_id": "20261127_144355_acc0long",
+  "manifest_status": "complete",
+  "stop_reason": "duration_reached",
+  "device": {
+    "firmware": "sim",
+    "profile": "insight9-v2.1.5",
+    "profile_verified": false
+  },
+  "readability": {
+    "db_files": [
+      "bag_0.db3",
+      "bag_1.db3",
+      "bag_2.db3",
+      "bag_3.db3",
+      "bag_4.db3",
+      "bag_5.db3"
+    ],
+    "metadata_present": true,
+    "sqlite_errors": [],
+    "total_messages": 211500,
+    "ros2_bag_info_rc": 0
+  },
+  "completeness": {
+    "roles": {
+      "rgb": {
+        "topic": "/camera/camera/color/image_rect_raw/compressed",
+        "type": "sensor_msgs/msg/CompressedImage",
+        "required": true,
+        "count_bag": 9147,
+        "count_manifest": 9147,
+        "ok": true
+      },
+      "stereo_left": {
+        "topic": "/camera/camera/infra1/image_rect_raw",
+        "type": "sensor_msgs/msg/Image",
+        "required": true,
+        "count_bag": 9145,
+        "count_manifest": 9145,
+        "ok": true
+      },
+      "stereo_right": {
+        "topic": "/camera/camera/infra2/image_rect_raw",
+        "type": "sensor_msgs/msg/Image",
+        "required": true,
+        "count_bag": 9145,
+        "count_manifest": 9145,
+        "ok": true
+      },
+      "depth": {
+        "topic": "/camera/camera/depth/image_rect_raw",
+        "type": "sensor_msgs/msg/Image",
+        "required": false,
+        "count_bag": 4574,
+        "count_manifest": 4574,
+        "ok": true
+      },
+      "imu": {
+        "topic": "/camera/camera/imu",
+        "type": "sensor_msgs/msg/Imu",
+        "required": true,
+        "count_bag": 121588,
+        "count_manifest": 121588,
+        "ok": true
+      },
+      "vio": {
+        "topic": "/camera/camera/vio_100hz",
+        "type": "geometry_msgs/msg/PoseStamped",
+        "required": true,
+        "count_bag": 30463,
+        "count_manifest": 30463,
+        "ok": true
+      },
+      "rgb_info": {
+        "topic": "/camera/camera/color/camera_info",
+        "type": "sensor_msgs/msg/CameraInfo",
+        "required": true,
+        "count_bag": 9147,
+        "count_manifest": 9147,
+        "ok": true
+      },
+      "stereo_left_info": {
+        "topic": "/camera/camera/infra1/camera_info",
+        "type": "sensor_msgs/msg/CameraInfo",
+        "required": true,
+        "count_bag": 9145,
+        "count_manifest": 9145,
+        "ok": true
+      },
+      "stereo_right_info": {
+        "topic": "/camera/camera/infra2/camera_info",
+        "type": "sensor_msgs/msg/CameraInfo",
+        "required": true,
+        "count_bag": 9145,
+        "count_manifest": 9145,
+        "ok": true
+      },
+      "tf_static": {
+        "topic": "/tf_static",
+        "type": "tf2_msgs/msg/TFMessage",
+        "required": true,
+        "count_bag": 1,
+        "count_manifest": 1,
+        "ok": true
+      }
+    },
+    "missing_required": [],
+    "unplanned": [],
+    "depth": {
+      "enabled": true,
+      "note": null
+    }
+  },
+  "streams": {
+    "rgb": {
+      "topic": "/camera/camera/color/image_rect_raw/compressed",
+      "count": 9147,
+      "bytes": 1966705617,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.997,
+      "count_loss_pct": 0.011,
+      "gap_events": 3,
+      "interval_ms": {
+        "min": 7.378,
+        "p50": 33.337,
+        "p99": 33.51,
+        "max": 81.244
+      },
+      "stamp_jitter_ms": 0.7724,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 9
+    },
+    "stereo_left": {
+      "topic": "/camera/camera/infra1/image_rect_raw",
+      "count": 9145,
+      "bytes": 3184508480,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.987,
+      "count_loss_pct": 0.044,
+      "gap_events": 5,
+      "interval_ms": {
+        "min": 3.495,
+        "p50": 33.333,
+        "p99": 33.51,
+        "max": 102.523
+      },
+      "stamp_jitter_ms": 1.2267,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 19
+    },
+    "stereo_right": {
+      "topic": "/camera/camera/infra2/image_rect_raw",
+      "count": 9145,
+      "bytes": 3184508480,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.987,
+      "count_loss_pct": 0.044,
+      "gap_events": 5,
+      "interval_ms": {
+        "min": 3.495,
+        "p50": 33.333,
+        "p99": 33.51,
+        "max": 102.523
+      },
+      "stamp_jitter_ms": 1.2267,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 27
+    },
+    "depth": {
+      "topic": "/camera/camera/depth/image_rect_raw",
+      "count": 4574,
+      "bytes": 3185260416,
+      "nominal_hz": 15.0,
+      "delivered_hz": 15.0,
+      "count_loss_pct": 0.0,
+      "gap_events": 3,
+      "interval_ms": {
+        "min": 22.504,
+        "p50": 66.667,
+        "p99": 66.847,
+        "max": 110.889
+      },
+      "stamp_jitter_ms": 1.6945,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 10
+    },
+    "imu": {
+      "topic": "/camera/camera/imu",
+      "count": 121588,
+      "bytes": 41339920,
+      "nominal_hz": 400.0,
+      "delivered_hz": 398.698,
+      "count_loss_pct": 0.325,
+      "gap_events": 70,
+      "interval_ms": {
+        "min": 0.26,
+        "p50": 2.5,
+        "p99": 2.666,
+        "max": 95.118
+      },
+      "stamp_jitter_ms": 0.6645,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 149
+    },
+    "vio": {
+      "topic": "/camera/camera/vio_100hz",
+      "count": 30463,
+      "bytes": 2558892,
+      "nominal_hz": 100.0,
+      "delivered_hz": 99.889,
+      "count_loss_pct": 0.111,
+      "gap_events": 9,
+      "interval_ms": {
+        "min": 0.618,
+        "p50": 10.0,
+        "p99": 10.19,
+        "max": 124.231
+      },
+      "stamp_jitter_ms": 1.0197,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 39
+    },
+    "rgb_info": {
+      "topic": "/camera/camera/color/camera_info",
+      "count": 9147,
+      "bytes": 3439272,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.997,
+      "count_loss_pct": 0.011,
+      "gap_events": 3,
+      "interval_ms": {
+        "min": 7.378,
+        "p50": 33.337,
+        "p99": 33.51,
+        "max": 81.244
+      },
+      "stamp_jitter_ms": 0.7724,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 8
+    },
+    "stereo_left_info": {
+      "topic": "/camera/camera/infra1/camera_info",
+      "count": 9145,
+      "bytes": 3438520,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.987,
+      "count_loss_pct": 0.044,
+      "gap_events": 5,
+      "interval_ms": {
+        "min": 3.495,
+        "p50": 33.333,
+        "p99": 33.51,
+        "max": 102.523
+      },
+      "stamp_jitter_ms": 1.2267,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 21
+    },
+    "stereo_right_info": {
+      "topic": "/camera/camera/infra2/camera_info",
+      "count": 9145,
+      "bytes": 3438520,
+      "nominal_hz": 30.0,
+      "delivered_hz": 29.987,
+      "count_loss_pct": 0.044,
+      "gap_events": 5,
+      "interval_ms": {
+        "min": 3.495,
+        "p50": 33.333,
+        "p99": 33.51,
+        "max": 102.523
+      },
+      "stamp_jitter_ms": 1.2267,
+      "non_monotonic": 0,
+      "duplicates": 0,
+      "recv_only_gap_events": 27
+    }
+  },
+  "systemic_holes": {
+    "systemic_events": 0,
+    "recv_only_events": 0,
+    "data_loss_events": 0,
+    "period_s": null
+  },
+  "sync": {
+    "/camera/camera/infra1/image_rect_raw ~ /camera/camera/infra2/image_rect_raw": {
+      "matched": 9145,
+      "unmatched": 0,
+      "match_ratio": 1.0,
+      "mean_ms": 0.0,
+      "max_abs_ms": 0.0
+    },
+    "/camera/camera/color/image_rect_raw/compressed ~ /camera/camera/infra1/image_rect_raw": {
+      "matched": 9139,
+      "unmatched": 8,
+      "match_ratio": 0.9991,
+      "mean_ms": 5.7141,
+      "max_abs_ms": 16.9867
+    }
+  },
+  "calibration": {
+    "cameras": {
+      "rgb_info": {
+        "topic": "/camera/camera/color/camera_info",
+        "width": 1088,
+        "height": 1920,
+        "frame_id": "camera_camera_rgb",
+        "distortion_model": "plumb_bob",
+        "fx": 768.863,
+        "fy": 768.863,
+        "cx": 544.0,
+        "cy": 960.0,
+        "D": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "P03": 0.0,
+        "checks": {
+          "K_valid": true,
+          "principal_point_inside": true,
+          "size_nonzero": true,
+          "distortion_model_set": true,
+          "size_matches_image": true,
+          "frame_id_matches_image": true
+        },
+        "image": {
+          "topic": "/camera/camera/color/image_rect_raw/compressed",
+          "width": 1088,
+          "height": 1920,
+          "frame_id": "camera_camera_rgb"
+        }
+      },
+      "stereo_left_info": {
+        "topic": "/camera/camera/infra1/camera_info",
+        "width": 544,
+        "height": 640,
+        "frame_id": "camera_camera_left",
+        "distortion_model": "plumb_bob",
+        "fx": 307.385,
+        "fy": 307.385,
+        "cx": 272.0,
+        "cy": 320.0,
+        "D": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "P03": 0.0,
+        "checks": {
+          "K_valid": true,
+          "principal_point_inside": true,
+          "size_nonzero": true,
+          "distortion_model_set": true,
+          "size_matches_image": true,
+          "frame_id_matches_image": true
+        },
+        "image": {
+          "topic": "/camera/camera/infra1/image_rect_raw",
+          "width": 544,
+          "height": 640,
+          "frame_id": "camera_camera_left"
+        }
+      },
+      "stereo_right_info": {
+        "topic": "/camera/camera/infra2/camera_info",
+        "width": 544,
+        "height": 640,
+        "frame_id": "camera_camera_right",
+        "distortion_model": "plumb_bob",
+        "fx": 307.385,
+        "fy": 307.385,
+        "cx": 272.0,
+        "cy": 320.0,
+        "D": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "P03": -30.776,
+        "checks": {
+          "K_valid": true,
+          "principal_point_inside": true,
+          "size_nonzero": true,
+          "distortion_model_set": true,
+          "size_matches_image": true,
+          "frame_id_matches_image": true
+        },
+        "image": {
+          "topic": "/camera/camera/infra2/image_rect_raw",
+          "width": 544,
+          "height": 640,
+          "frame_id": "camera_camera_right"
+        }
+      }
+    },
+    "tf_static": {
+      "edges": [
+        {
+          "parent": "camera_camera_left",
+          "child": "camera_camera_right",
+          "t": [
+            0.10012,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "parent": "camera_camera_left",
+          "child": "camera_camera_rgb",
+          "t": [
+            0.05014,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "parent": "camera_camera_left",
+          "child": "camera_camera_depth",
+          "t": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "parent": "camera_camera_left",
+          "child": "camera_camera_imu_optical",
+          "t": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "parent": "camera_camera_imu",
+          "child": "camera_camera_left",
+          "t": [
+            -0.03898,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "n": 5
+    },
+    "stereo_baseline": {
+      "from_camera_info_m": 0.10012,
+      "from_tf_static_m": 0.10012,
+      "consistent_within_1mm": true
+    }
+  },
+  "unverified_semantics": [
+    {
+      "item": "depth.unit",
+      "status": "?"
+    },
+    {
+      "item": "imu.unit",
+      "status": "?"
+    },
+    {
+      "item": "vio.unit",
+      "status": "?"
+    },
+    {
+      "item": "DEV-VIO-SEMANTICS",
+      "status": "?",
+      "title": "VIO pose definition"
+    },
+    {
+      "item": "DEV-DEPTH-UNIT",
+      "status": "?",
+      "title": "Depth unit"
+    }
+  ],
+  "notes": [
+    "Header stamps are the camera's boot-relative clock; host receive time is not used for loss (DATA_CONTRACT RULE 1).",
+    "Depth unit and VIO pose definition are NOT interpreted by this report (see unverified_semantics)."
+  ],
+  "findings": [
+    {
+      "level": "WARN",
+      "id": "loss_imu",
+      "msg": "/camera/camera/imu: count loss 0.325% vs nominal 400.0 Hz"
+    },
+    {
+      "level": "WARN",
+      "id": "loss_vio",
+      "msg": "/camera/camera/vio_100hz: count loss 0.111% vs nominal 100.0 Hz"
+    }
+  ],
+  "status": "warn"
+}
