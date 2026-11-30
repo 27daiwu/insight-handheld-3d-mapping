@@ -58,3 +58,14 @@ Proposed protocol additions for `main`: `docs/PROTOCOL_PROPOSAL.md`. Measured ba
 ## Insight 9 stereo-first phase 1 (`insight_mapping.i9`)
 Real-topic MCAP import, stereo/CameraInfo/calibration verification, stereo VO, dense map and quality report straight from a bag:
 `python -m insight_mapping.i9 {scan,check,run,scale-check}`. See `docs/I9_STEREO_PHASE1.md` (needs `pip install mcap mcap-ros2-support`).
+
+## P1.3 — real Insight 9 data (`insight_mapping.p13`)
+First reconstruction from a real capture dataset (capture-side manifest 0.3-draft, sqlite3, `/camera/camera/*`): see `docs/P13_REAL_DATA_REPORT.md`.
+```
+.venv/bin/python -c "from insight_mapping.p13.adapt import make_session_view as m; m('<capture dataset>', 'work/p13/sessions')"   # verifies SHA256SUMS, raw data untouched
+# extract with config/topic_map_insight9_fw215.yaml, then:
+.venv/bin/python -m insight_mapping.p13.route vio_jumpfix        # VIO + RGB-D fusion -> map.pcd/ply, mesh.ply, trajectory.tum, route_report.json
+.venv/bin/python scripts/p13_rtabmap_run.py <name> <vio|own> <rgbd|rgbd_left|stereo> <out_dir> [rgb_scale=0.4]   # RTAB-Map routes
+.venv/bin/python -m insight_mapping.p13.route rtab:<name>:opt    # fuse an RTAB-Map trajectory + metrics
+```
+Sensor mode `rgbd_left` = left IR + native depth (pixel-aligned); `rgb_scale` down-scales the 1088x1920 RGB fed to RTAB-Map. No absolute accuracy is claimed (no scale reference in the dataset).

@@ -89,7 +89,13 @@ def extract(session: Session, out_dir, max_frames: int | None = None, every: int
         elif k.endswith("_info"):
             cams.setdefault(k, CameraModel.from_msg(msg))
         elif k in ("vio_image", "vio_100hz"):
-            vio[k].append((raw.bag_ns, *bagio.odometry_to_row(msg)))
+            if raw.msg_type.endswith("Odometry"):
+                vio[k].append((raw.bag_ns, *bagio.odometry_to_row(msg)))
+            else:   # PoseStamped / PoseWithCovarianceStamped (Insight 9 fw 2.1.5): child frame comes from config
+                child = (session.config.get("vio") or {}).get("child_frame", "")
+                if not child:
+                    raise RuntimeError("VIO topic is a PoseStamped without child frame: set `vio: {child_frame: <frame>}` in the topic map")
+                vio[k].append((raw.bag_ns, *bagio.pose_to_row(msg, child)))
         elif k == "imu":
             imu_rows.append((raw.bag_ns, *bagio.imu_to_row(msg)))
         elif k == "tf":
@@ -97,6 +103,13 @@ def extract(session: Session, out_dir, max_frames: int | None = None, every: int
         elif k == "tf_static":
             _tf_msgs(msg, tree, True)
     tree.finalize()
+    if "depth_info" not in cams and "depth" in img_meta and "left_info" in cams:
+        # fw 2.1.5 publishes no depth CameraInfo; depth is in the left camera frame (TF identity). Assumption is flagged.
+        import copy
+        dc = copy.deepcopy(cams["left_info"]); dc.frame_id = img_meta["depth"]["frame_id"]
+        if (dc.width, dc.height) == (img_meta["depth"]["width"], img_meta["depth"]["height"]):
+            cams["depth_info"] = dc
+            notes.append("depth_info inferred from left camera_info (no depth CameraInfo topic; DATA_CONTRACT DEV-DEPTH-INFO, unverified)")
     overrides_applied = []
     for e in (session.config.get("extrinsics") or []):          # explicit user override wins over the bag
         T = se3.make_T(e["translation"], np.asarray(e["quaternion"], float) / np.linalg.norm(e["quaternion"])) \

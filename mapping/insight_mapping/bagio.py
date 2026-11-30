@@ -168,8 +168,12 @@ def to_gray(arr: np.ndarray, encoding: str) -> np.ndarray:
 
 
 def depth_to_mm_u16(arr: np.ndarray, encoding: str) -> np.ndarray:
-    """Depth -> uint16 millimetres (0 = invalid). 16UC1 is assumed mm (REP-118); 32FC1 metres."""
+    """Depth -> uint16 millimetres (0 = invalid). 16UC1 is assumed mm (REP-118); 32FC1 metres.
+    uint16 value 65535 is the saturation/invalid sentinel (seen on Insight 9 fw 2.1.5) and is mapped to 0."""
     if arr.dtype == np.uint16:
+        if (arr == 65535).any():
+            arr = arr.copy()
+            arr[arr == 65535] = 0
         return arr
     d = np.nan_to_num(arr.astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0) * 1000.0
     d[(d < 0) | (d > 65535)] = 0
@@ -187,6 +191,19 @@ def odometry_to_row(msg):
     return (stamp_to_ns(msg.header.stamp), msg.header.frame_id, msg.child_frame_id,
             np.array([p.x, p.y, p.z]), q, np.array([tw.linear.x, tw.linear.y, tw.linear.z]),
             np.array([tw.angular.x, tw.angular.y, tw.angular.z]), np.diag(cov))
+
+
+def pose_to_row(msg, child_frame="", cov_diag=None):
+    """geometry_msgs/PoseStamped (or PoseWithCovarianceStamped) -> same row layout as `odometry_to_row`.
+    PoseStamped has no child frame and no twist: `child_frame` is supplied by the caller (config), twist is NaN-free zeros."""
+    pose = msg.pose.pose if hasattr(msg.pose, "pose") else msg.pose
+    p, o = pose.position, pose.orientation
+    q = np.array([o.x, o.y, o.z, o.w], dtype=float)
+    n = np.linalg.norm(q)
+    q = q / n if n > 0 else np.array([0, 0, 0, 1.0])
+    cov = np.diag(np.array(msg.pose.covariance, dtype=float).reshape(6, 6)) if hasattr(msg.pose, "covariance") else np.zeros(6)
+    return (stamp_to_ns(msg.header.stamp), msg.header.frame_id, child_frame, np.array([p.x, p.y, p.z]), q,
+            np.zeros(3), np.zeros(3), cov)
 
 
 def imu_to_row(msg):

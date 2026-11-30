@@ -64,6 +64,14 @@ def validate_directions(ex: Extracted, session, n_pairs=25, gap=3, min_step_m=0.
     first = vo.make_frame  # noqa
     sel = np.linspace(0, n - gap - 1, min(n_pairs, max(n - gap, 1))).astype(int)
     vi = ex.vio("vio_image") or ex.vio("vio_100hz")
+    # prefer pairs where the VIO actually moves (static pairs cannot separate the hypotheses)
+    stamps_all = idx["stamp_ns"]
+    Tall, vall, *_ = vio.body_poses(ex, stamps_all)
+    mot = np.array([np.linalg.norm(Tall[i + gap][:3, 3] - Tall[i][:3, 3]) + 0.3 * se3.rot_angle(se3.relative(Tall[i], Tall[i + gap])[:3, :3])
+                    if vall[i] and vall[i + gap] else -1 for i in range(n - gap)])
+    if (mot > 0.02).sum() >= n_pairs // 2:
+        cand = np.argsort(-mot)[: n_pairs * 2]
+        sel = np.sort(cand[:: max(1, len(cand) // n_pairs)])[:n_pairs]
     child = vi["child"]
     rows = []
     for i in sel:
@@ -94,7 +102,12 @@ def validate_directions(ex: Extracted, session, n_pairs=25, gap=3, min_step_m=0.
     med = np.array([[np.median([r["err"][h][k] for r in moving]) for k in range(2)] for h in range(len(HYPOTHESES))])
     score = med[:, 0] / 5.0 + med[:, 1] / 0.05      # 5 deg ~ 5 cm
     best = int(np.argmin(score))
-    res = {"status": "ok" if best == 0 and med[0, 0] < 5.0 and med[0, 1] < 0.08 else "MISMATCH",
+    # Hypotheses 0/2/3 differ only by the (small) body->camera extrinsic; they are indistinguishable when that is tiny.
+    # A mismatch needs the expected convention to be BAD in absolute terms and clearly worse than the best alternative.
+    exp_ok = med[0, 0] < 5.0 and med[0, 1] < 0.08
+    clearly_worse = score[0] > 1.5 * score[best] + 0.2
+    status = "ok" if (exp_ok and not clearly_worse) else "MISMATCH"
+    res = {"status": status,
            "pairs_used": len(moving), "best_hypothesis": HYPOTHESES[best],
            "hypotheses": [{"name": HYPOTHESES[h], "median_rot_err_deg": float(med[h, 0]),
                            "median_trans_err_m": float(med[h, 1])} for h in range(len(HYPOTHESES))],

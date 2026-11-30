@@ -1,0 +1,18 @@
+# Real Insight 9 fw 2.1.5 capture sessions (capture-side manifest 0.3-draft, sqlite3, /camera/camera/* topics).
+# Names from the DATA_CONTRACT v0.3 §5.2 (measured).  Frame ids come from message headers.
+overrides:
+  rgb:       /camera/camera/color/image_rect_raw/compressed
+  left:      /camera/camera/infra1/image_rect_raw
+  right:     /camera/camera/infra2/image_rect_raw
+  depth:     /camera/camera/depth/image_rect_raw
+  imu:       /camera/camera/imu
+  vio_100hz: /camera/camera/vio_100hz
+  vio_image: /camera/camera/vio_image
+  rgb_info:   /camera/camera/color/camera_info
+  left_info:  /camera/camera/infra1/camera_info
+  right_info: /camera/camera/infra2/camera_info
+patterns: {}
+# VIO is a PoseStamped in frame `world` without child frame; DATA_CONTRACT says "aligned to T_world_imu" (documentation only).
+# The child frame / body->camera rotation is decided by the data (p13 frames), see work/p13/<run>/frames_report.json.
+vio:
+  child_frame: camera_camera_imu

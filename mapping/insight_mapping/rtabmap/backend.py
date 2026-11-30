@@ -38,7 +38,8 @@ from ..slam.pipeline import trajectory_to_csv
 @dataclass
 class RtabmapConfig:
     odom: str = "vio"                 # vio | own
-    sensor: str = "rgbd"              # rgbd | stereo
+    sensor: str = "rgbd"              # rgbd (RGB+Depth, depth registered into RGB) | rgbd_left (left IR + Depth, natively aligned) | stereo
+    rgb_scale: float = 1.0            # downscale of the RGB image fed to RTAB-Map (1088x1920 is far larger than the 544x640 depth)
     stride: int = 1
     max_frames: int | None = None
     odom_cov_lin: float = 1e-5        # (m^2) external-odometry covariance, controls how much loops may bend the odometry
@@ -122,6 +123,11 @@ class Replay:
                 raise RuntimeError("sensor=rgbd needs rgb+depth streams")
             self.base, self.cam_raw = ex.index("rgb"), ex.cams["rgb_info"]
             self.dep, self.dcam_raw = ex.index("depth"), ex.cams["depth_info"]
+        elif cfg.sensor == "rgbd_left":
+            if not ("left" in st and "depth" in st):
+                raise RuntimeError("sensor=rgbd_left needs left+depth streams")
+            self.base, self.cam_raw = ex.index("left"), ex.cams["left_info"]
+            self.dep, self.dcam_raw = ex.index("depth"), ex.cams["depth_info"]
         else:
             if not ("left" in st and "right" in st):
                 raise RuntimeError("sensor=stereo needs left+right streams")
@@ -129,6 +135,11 @@ class Replay:
             self.dep, self.dcam_raw = ex.index("right"), ex.cams["right_info"]
         self.cam = rectified_model(self.cam_raw)
         self.dcam = rectified_model(self.dcam_raw)
+        if cfg.sensor == "rgbd" and cfg.rgb_scale != 1.0:
+            self.cam = self.cam.scaled(int(round(self.cam.width * cfg.rgb_scale)), int(round(self.cam.height * cfg.rgb_scale)))
+        # trajectory is delivered for the RGB camera frame (fusion contract), whatever camera RTAB-Map used
+        self.rgb_frame = ex.cams["rgb_info"].frame_id if "rgb_info" in ex.cams else self.cam.frame_id
+        self.T_c_out = ex.tf.lookup(self.cam.frame_id, self.rgb_frame) if (self.rgb_frame != self.cam.frame_id and ex.tf.can_lookup(self.cam.frame_id, self.rgb_frame)) else np.eye(4)
         vi = ex.vio("vio_image") or ex.vio("vio_100hz")
         self.vio_child = vi["child"] if vi else self.cam.frame_id
         self.vio_parent = vi["parent"] if vi else "odom"
@@ -160,11 +171,11 @@ class Replay:
             j = int(np.argmin(np.abs(self.dep["stamp_ns"] - self.base["stamp_ns"][k])))
             self.dep_j.append(j)
         self.aligned = None
-        if cfg.sensor == "rgbd":
+        if cfg.sensor.startswith("rgbd"):
             from ..calib import rgbd_alignment
             T = ex.tf.lookup(self.cam_raw.frame_id, self.dcam_raw.frame_id) if ex.tf.can_lookup(self.cam_raw.frame_id, self.dcam_raw.frame_id) else None
             al = rgbd_alignment(self.cam_raw, self.dcam_raw, T)
-            self.aligned = al["aligned"] and np.allclose(self.cam.K, self.dcam.K, atol=1.0)
+            self.aligned = al["aligned"] and np.allclose(self.cam.K, self.dcam.K, atol=1.0) and (self.cam.width, self.cam.height) == (self.dcam.width, self.dcam.height)
             if T is None and not self.aligned:
                 raise RuntimeError("RGB/Depth alignment unproven and no TF: refusing (same rule as fusion)")
             self.T_c_d = T if T is not None else np.eye(4)
@@ -175,8 +186,10 @@ class Replay:
         ts = int(self.base["stamp_ns"][k])
         ex = self.ex
         out = {}
-        if self.cfg.sensor == "rgbd":
+        if self.cfg.sensor.startswith("rgbd"):
             rgb = rectify(ex.read(self.base["file"][k]), self.cam_raw, cv2.INTER_LINEAR)
+            if (rgb.shape[1], rgb.shape[0]) != (self.cam.width, self.cam.height):
+                rgb = cv2.resize(rgb, (self.cam.width, self.cam.height), interpolation=cv2.INTER_AREA)
             if rgb.ndim == 2:
                 rgb = cv2.cvtColor(rgb, cv2.COLOR_GRAY2BGR)
             d = rectify(ex.read(self.dep["file"][j]), self.dcam_raw, cv2.INTER_NEAREST).astype(np.float32) / 1000.0
@@ -204,7 +217,7 @@ def _launch_args(rp: Replay, cfg: RtabmapConfig, db: Path, odom_topic: str) -> l
          f"frame_id:={rp.base_frame}", f"database_path:={db}", "approx_sync:=false", "qos:=1", "queue_size:=30",
          "topic_queue_size:=30", "wait_for_transform:=0.2", "odom_sensor_sync:=false", f"rtabmap_args:={rt_args}", f"odom_topic:={odom_topic}",
          "use_sim_time:=false", f"publish_tf_odom:={'true' if cfg.odom == 'own' else 'false'}"]
-    if cfg.sensor == "rgbd":
+    if cfg.sensor.startswith("rgbd"):
         a += ["rgb_topic:=/feed/rgb/image", "depth_topic:=/feed/depth/image", "camera_info_topic:=/feed/rgb/camera_info"]
     else:
         a += ["stereo:=true", "left_image_topic:=/feed/left/image", "right_image_topic:=/feed/right/image",
@@ -264,7 +277,7 @@ def run(session: Session, ex: Extracted, out_dir, cfg: RtabmapConfig | None = No
     node = Node("insight_feeder")
     rel = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
     pubs = {}
-    if cfg.sensor == "rgbd":
+    if cfg.sensor.startswith("rgbd"):
         pubs = {"rgb": node.create_publisher(Image, "/feed/rgb/image", rel), "depth": node.create_publisher(Image, "/feed/depth/image", rel),
                 "info": node.create_publisher(CameraInfo, "/feed/rgb/camera_info", rel)}
     else:
@@ -412,8 +425,8 @@ def run(session: Session, ex: Extracted, out_dir, cfg: RtabmapConfig | None = No
     T_odom_kf = T_odom_body[k_idx]
     T_corr_opt = slam_pipeline.apply_corrections(fed[valid].astype(np.int64), T_odom_body[valid], np.searchsorted(np.nonzero(valid)[0], k_idx), T_opt_kf)
     T_body_final = np.tile(np.eye(4), (len(fed), 1, 1)); T_body_final[valid] = T_corr_opt
-    T_cam = anchor @ T_body_final @ rp.T_bc
-    T_cam_odom = anchor @ T_odom_body @ rp.T_bc
+    T_cam = anchor @ T_body_final @ rp.T_bc @ rp.T_c_out
+    T_cam_odom = anchor @ T_odom_body @ rp.T_bc @ rp.T_c_out
     trajectory_to_csv(out / "trajectory_opt.csv", fed, T_cam, valid)
     trajectory_to_csv(out / "trajectory_odom.csv", fed, T_cam_odom, valid)
     rep["trajectory_frames"] = int(valid.sum())

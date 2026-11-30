@@ -46,7 +46,7 @@ def register_depth_to_rgb(depth_m: np.ndarray, cam_d: CameraModel, cam_c: Camera
     for _ in range(2):  # close splat holes (resolution/viewpoint differences) with a 3x3 min-filter of valid depths
         inf = np.where(out > 0, out, np.float32(np.inf))
         mn = cv2.erode(inf, np.ones((3, 3), np.uint8))
-        out = np.where((out == 0) & np.isfinite(mn), mn, out)
+        out = np.where((out == 0) & np.isfinite(mn) & (mn < 1e6), mn, out)   # cv2.erode border/empty value is FLT_MAX, not inf
     return out
 
 
