@@ -1,10 +1,9 @@
 // panels/export_panel.js — 导出 tab: model/report export via GET /api/runs/<run>/export (browser download).
-import { h, setChildren, download, toast, saveBlob } from '../dom.js';
+import { h, setChildren, download, toast } from '../dom.js';
 import { t } from '../i18n.js';
 import { S, bus } from '../state.js';
 import { api } from '../api.js';
 import { selectRow, section } from '../widgets/controls.js';
-import { csvOf } from './measure_panel.js';
 
 const FORMATS = { points: ['ply', 'pcd'], mesh: ['ply', 'obj', 'glb', 'stl'], trajectory: ['tum', 'csv'], report: ['json'], measurements: ['csv', 'json'], bundle: ['zip'] };
 export function exportPanel(viewer) {
@@ -24,8 +23,7 @@ export function exportPanel(viewer) {
       section(t('exp.quick'), h('div.actions.wrap',
         h('button.btn', { type: 'button', onclick: () => quick({ layer: 'bundle', format: 'zip' }) }, t('exp.l.bundle')),
         h('button.btn', { type: 'button', onclick: () => quick({ layer: 'report', format: 'json' }) }, t('exp.l.report')),
-        h('button.btn', { type: 'button', onclick: () => saveBlob(new Blob(['\ufeff' + csvOf(S.measurements)], { type: 'text/csv' }), `${S.runId}_measurements.csv`) }, t('meas.csv')),
-        h('button.btn', { type: 'button', onclick: async () => { const b = await viewer.screenshot(); saveBlob(b, `${S.runId}_view.png`); } }, t('vp.shot'))), { key: 'e.quick' }));
+        h('button.btn', { type: 'button', onclick: () => quick({ layer: 'measurements', format: 'csv' }) }, t('exp.l.measurements'))), { key: 'e.quick' }));
   };
   function quick(o) { if (!S.runId) return toast(t('q.norun'), 'warn'); download(api.exportUrl(S.runId, o)); }
   function doExport() {
@@ -33,6 +31,6 @@ export function exportPanel(viewer) {
     if (['points', 'mesh', 'trajectory'].includes(st.layer) && st.frame === 'yup' && st.format !== 'glb') o.frame = 'yup';
     download(api.exportUrl(S.runId, o)); toast(t('exp.started'), 'info');
   }
-  bus.on('select:run:done', render); render();
+  bus.on('select:run:done', render); bus.on('run:updated', render); render();
   return root;
 }

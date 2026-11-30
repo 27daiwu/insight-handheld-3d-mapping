@@ -5,8 +5,9 @@ import { S, bus } from '../state.js';
 import { api } from '../api.js';
 import { chip, empty } from '../widgets/controls.js';
 import { icon } from '../icons.js';
+import { fusionChip } from '../widgets/fusion.js';
 
-const SK = { done: 'ok', running: 'info', queued: 'mute', failed: 'err', cancelled: 'warn' };
+const SK = { done: 'ok', core_done: 'ok', running: 'info', queued: 'mute', failed: 'err', cancelled: 'warn' };
 export function runsPanel() {
   const box = h('div.list.runs');
   const render = () => {
@@ -15,9 +16,10 @@ export function runsPanel() {
     setChildren(box, runs.map((r) => h('div.item' + (r.run_id === S.runId ? '.sel' : ''), {
       tabindex: 0, role: 'option', 'aria-selected': r.run_id === S.runId, onclick: () => bus.emit('select:run', { id: r.run_id }),
       onkeydown: (e) => { if (e.key === 'Enter') bus.emit('select:run', { id: r.run_id }); },
-    }, h('div.l1', h('span.nm', r.run_id.replace(/^\d{8}_\d{6}_/, '')), chip(t('state.' + r.state), SK[r.state] || 'mute'),
+    }, h('div.l1', h('span.nm', r.run_id.replace(/^\d{8}_\d{6}_/, '')), chip(t('state.' + r.state), SK[r.state] || 'mute'), r.post_state && ['queued', 'running'].includes(r.post_state) && chip(t('job.post.' + r.post_state), 'info', t('job.post.tip')),
       h('button.iconbtn.sm', { title: t('runs.delete'), 'aria-label': t('runs.delete'), onclick: (e) => { e.stopPropagation(); del(r); } }, icon('trash', 14))),
-    h('div.l2.mono', h('span', fmtTime(r.created)), r.points != null && h('span', fmtCount(r.points) + ' pts'), r.triangles != null && h('span', fmtCount(r.triangles) + ' tri'), r.voxel_m && h('span', (r.voxel_m * 1000).toFixed(0) + ' mm'), r.imported && h('span.mute', t('runs.imported'))))));
+    r.fusion_path && h('div.l2', fusionChip(r)),
+    h('div.l2.mono', h('span', fmtTime(r.created)), r.points != null && h('span', fmtCount(r.points) + ' pts'), r.triangles != null && h('span', fmtCount(r.triangles) + ' tri'), r.imported && h('span.mute', t('runs.imported'))))));
   };
   async function del(r) {
     if (!confirm(t('runs.confirm', { id: r.run_id }))) return;

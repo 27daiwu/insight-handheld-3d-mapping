@@ -240,10 +240,12 @@ def measurements_export(run, items: list[dict], fmt: str) -> tuple[bytes, str, s
         return json.dumps(items, indent=1, ensure_ascii=False).encode(), f"{run.run_id}_measurements.json", MIME["json"]
     if fmt != "csv":
         raise ExportError("measurements formats: csv|json")
-    cols = ["id", "label", "layer", "ax", "ay", "az", "bx", "by", "bz", "distance_m", "reference_m", "reference_source", "created"]
+    cols = ["id", "label", "layer", "ax", "ay", "az", "bx", "by", "bz", "distance_m", "reference_m", "reference_source", "created",
+            "pick_source", "pick_error_bound_m", "a_input_x", "a_input_y", "a_input_z", "b_input_x", "b_input_y", "b_input_z"]
     bio = io.StringIO(); w = csv.writer(bio); w.writerow(cols)
     for m in items:
-        w.writerow([m["id"], m.get("label"), m.get("layer"), *m["a"], *m["b"], f"{m['distance_m']:.6f}", m.get("reference_m"), m.get("reference_source"), m.get("created")])
+        w.writerow([m["id"], m.get("label"), m.get("layer"), *m["a"], *m["b"], f"{m['distance_m']:.6f}", m.get("reference_m"), m.get("reference_source"), m.get("created"),
+                    m.get("pick_source"), m.get("pick_error_bound_m"), *(m.get("a_input") or [None] * 3), *(m.get("b_input") or [None] * 3)])
     return bio.getvalue().encode("utf-8-sig"), f"{run.run_id}_measurements.csv", MIME["csv"]
 
 

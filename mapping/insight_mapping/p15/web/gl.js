@@ -93,13 +93,47 @@ export class Renderer {
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, B.idx, gl.STATIC_DRAW); tris = B.idx.length / 3;
     }
     gl.bindVertexArray(null);
-    const bb = hd.bbox;
+    return this.gpuObject(c, vao, bufs, ibuf, tris);
+  }
+  gpuObject(c, vao, bufs, ibuf, tris) {
+    const hd = c.header, B = c.blobs, bb = hd.bbox;
     return {
       kind: hd.kind, vao, bufs, ibuf, count: hd.count, tris, hasN: !!B.nrm,
       bmin: bb[0].slice(), ext: [bb[1][0] - bb[0][0], bb[1][1] - bb[0][1], bb[1][2] - bb[0][2]],
       bytes: B.pos.byteLength + B.col.byteLength + (B.nrm ? B.nrm.byteLength : 0) + (B.idx ? B.idx.byteLength : 0),
       idxCpu: B.idx && tris <= 2.5e6 ? B.idx : null, wire: null,
     };
+  }
+
+  /**
+   * Same as upload() but large containers are copied to the GPU in <=4 ms slices per animation frame (bufferData(size) + bufferSubData chunks),
+   * so a 200 MB LOD never blocks the main thread / orbit interaction. The object is only returned (and drawable) when complete. signal aborts.
+   */
+  async uploadAsync(c, signal, sliceMs = 4) {
+    const B = c.blobs, total = B.pos.byteLength + B.col.byteLength + (B.nrm ? B.nrm.byteLength : 0) + (B.idx ? B.idx.byteLength : 0);
+    if (total < (6 << 20)) return this.upload(c);
+    const gl = this.gl, vao = gl.createVertexArray(), bufs = []; let ibuf = null, tris = 0, t0 = performance.now();
+    const cancel = () => { for (const b of bufs) gl.deleteBuffer(b); if (ibuf) gl.deleteBuffer(ibuf); gl.deleteVertexArray(vao); };
+    const fill = async (target, data, bind) => {
+      gl.bufferData(target, data.byteLength, gl.STATIC_DRAW); const step = (4 << 20) / data.BYTES_PER_ELEMENT;
+      for (let o = 0; o < data.length; o += step) {
+        if (performance.now() - t0 > sliceMs) { await new Promise((r) => requestAnimationFrame(r)); t0 = performance.now(); if (signal?.aborted || this.lost) throw new DOMException('aborted', 'AbortError'); bind(); }
+        gl.bufferSubData(target, o * data.BYTES_PER_ELEMENT, data, o, Math.min(step, data.length - o));
+      }
+    };
+    try {
+      const attr = async (loc, data, size, type, norm) => {
+        const b = gl.createBuffer(); bufs.push(b); const bind = () => gl.bindBuffer(gl.ARRAY_BUFFER, b); bind(); await fill(gl.ARRAY_BUFFER, data, bind);
+        gl.bindVertexArray(vao); bind(); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, norm, 0, 0); gl.bindVertexArray(null);
+      };
+      await attr(0, B.pos, 3, gl.UNSIGNED_SHORT, true); await attr(1, B.col, 3, gl.UNSIGNED_BYTE, true);
+      if (B.nrm) await attr(2, B.nrm, 3, gl.BYTE, true); else { gl.bindVertexArray(vao); gl.disableVertexAttribArray(2); gl.bindVertexArray(null); }
+      if (B.idx) {
+        ibuf = gl.createBuffer(); const bind = () => { gl.bindVertexArray(vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf); }; bind();
+        await fill(gl.ELEMENT_ARRAY_BUFFER, B.idx, bind); gl.bindVertexArray(null); tris = B.idx.length / 3;
+      }
+    } catch (e) { cancel(); throw e; }
+    return this.gpuObject(c, vao, bufs, ibuf, tris);
   }
 
   /** Lazily build the edge index buffer for wireframe (mesh <= 2.5 M triangles). Returns false if too large. */

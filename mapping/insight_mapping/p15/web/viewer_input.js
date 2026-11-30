@@ -3,6 +3,7 @@
 //   bus events out: 'hover' {p,px,py}|null, 'measure:new' {a,b,layer}, 'measure:pending' {a}|null, 'mode' m, 'traj:hover' idx
 // Controls: LMB orbit, RMB/MMB/Shift+LMB pan, wheel zoom-at-cursor, dbl-click recentre, 1 finger orbit, 2 fingers pan+pinch, WASD/QE fly.
 import { bus, UI } from './state.js';
+import { pickBound } from './pick_bound.js';
 
 export class ViewerInput {
   constructor(viewer, el) {
@@ -22,7 +23,7 @@ export class ViewerInput {
   rel(e) { const r = this.el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   setMode(m) {
     if (m === this.mode) return; this.mode = m; this.cancel(); this.el.style.cursor = m === 'measure' ? 'crosshair' : '';
-    bus.emit('mode', m);
+    this.v.setMeasureGeometry(m === 'measure'); bus.emit('mode', m);
   }
   cancel() { if (this.A) { this.A = null; this.pushProv(null); bus.emit('measure:pending', null); } }
   pushProv(hoverB) { this.v.setMeasureOverlay(this.v.meas.list, this.A ? { a: this.A, b: hoverB } : null, this.v.meas.sel); bus.emit('measure:preview', this.A && hoverB ? { a: this.A, b: hoverB } : null); }
@@ -86,7 +87,7 @@ export class ViewerInput {
     const h = this.v.pickAt(x, y, 8); if (!h) return;
     const layer = UI.layers.mesh && this.v.levelObj('mesh', false) ? 'mesh' : 'points';
     if (!this.A) { this.A = h.p; this.pushProv(null); bus.emit('measure:pending', { a: h.p }); }
-    else { const a = this.A; this.A = null; this.pushProv(null); bus.emit('measure:pending', null); bus.emit('measure:new', { a, b: h.p, layer }); }
+    else { const a = this.A; this.A = null; this.pushProv(null); bus.emit('measure:pending', null); bus.emit('measure:new', { a, b: h.p, layer, bound: pickBound(this.v, layer) }); }
   }
   clickSelect() { /* reserved: selecting measurement by clicking its label is handled in the HUD */ }
 

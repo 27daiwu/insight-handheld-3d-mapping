@@ -4,6 +4,10 @@
 
 Stages (events on stdout as `@@EVENT {json}`, everything else is plain log text):
     ingest -> trajectory -> fusion -> mesh_post (optional) -> assets -> evaluate (optional)
+Phases (`--phase`): `core` = ingest, trajectory, fusion, assets (ORIGINAL mesh/points LODs; the run is viewable afterwards),
+`post` = mesh_post, assets (clean/LOD variants + exports), evaluate (needs a finished core in --out), `all` = the legacy single pass.
+Honest fusion path: p14's automatic voxel coarsening is DISABLED; a requested voxel that does not fit the GPU budget fails the job
+with an explicit error (code `voxel_budget`).  `mapping_report.json` gets `fusion_path` {requested, decision, actual}.
 Results are identical to `p14.mapit` for the same parameters (same calls, same configs); only the orchestration differs:
   * ingest / trajectory caches are shared per dataset (<work>); trajectories are cached by (route, loops, digest, TrajConfig)
   * fusion progress is derived from the per-frame integrate calls; monolithic p14.tsdf or p15.blocktsdf (fusion_mode blocks|auto)
@@ -28,6 +32,9 @@ from . import params as P
 
 EVENT = "@@EVENT "
 STAGES = ["ingest", "trajectory", "fusion", "mesh_post", "assets", "evaluate"]
+CORE_STAGES = ["ingest", "trajectory", "fusion", "assets"]
+POST_STAGES = ["mesh_post", "assets", "evaluate"]
+PHASE_STAGES = {"all": STAGES, "core": CORE_STAGES, "post": POST_STAGES}
 LOCK_PATH = "/tmp/p15_gpu.lock"
 
 
@@ -43,7 +50,32 @@ def stage_ev(name, state, progress=None, msg="", metrics=None):
 
 
 class PipelineError(Exception):
-    pass
+    def __init__(self, msg, code=None, suggestion=None, stage=None):
+        super().__init__(msg); self.code, self.suggestion, self.stage = code, suggestion, stage
+
+
+class VoxelBudgetError(PipelineError):
+    """The requested voxel cannot be honoured within the GPU budget (never silently coarsened)."""
+    def __init__(self, msg, suggestion=None):
+        super().__init__(msg, code="voxel_budget", suggestion=suggestion, stage="fusion")
+
+
+SUGGESTIONS = {
+    "voxel_budget": "体素不会被静默放大。可：① 提高 gpu_budget_mib（≤12000）或释放其他进程占用的显存；② 把融合模式改为 blocks/auto（分块）；③ 选更大的体素（如 15–20 mm，或快速模式）。",
+    "gpu_oom": "显存不足：降低 gpu_budget_mib、使用 fusion_mode=blocks，或等待/结束其他占用 GPU 的进程后重试。",
+    "session_rejected": "该数据集未通过入库检查（SHA256/质量判定）：在数据集详情查看 quality_report，重新采集或修复后重试。",
+    "interrupted": "服务器重启或任务被中断：重新提交（缓存保留，重跑会很快）。",
+    "other": "查看下方最后几行日志与完整 job.log；若是参数问题请回到默认模式预设重试。",
+}
+
+
+def classify_error(msg: str) -> str:
+    import re
+    if re.search(r"out of memory|cuda error|cudaerror|CUDA_ERROR|bad_alloc|Cannot allocate memory|MemoryError", msg or "", re.I):
+        return "gpu_oom"
+    if "session rejected" in (msg or ""):
+        return "session_rejected"
+    return "other"
 
 
 def _json_default(o):
@@ -166,6 +198,10 @@ def _fusion_progress_hooks(tsdf, c):
 
     def plan(ex, fr, sel, cfg, K, *a, **kw):
         state["total"] = len(sel)
+        cached = getattr(c, "p14_plan", None)
+        if cached is not None and not a and not kw and cached[1] == len(sel):       # same dry pass already done by the path decision
+            stage_ev("fusion", "progress", 0.02, "allocation plan (reused)")
+            return cached[0]
         stage_ev("fusion", "progress", 0.02, f"allocation plan ({len(sel)} frames)")
         return orig_plan(ex, fr, sel, cfg, K, *a, **kw)
 
@@ -199,64 +235,141 @@ def _call_flex(fn, *args, **kw):
     return fn(*args, **kw)
 
 
-def _auto_wants_blocks(c: Ctx, fcfg) -> bool:
-    """fusion_mode=auto: True when the monolithic single grid is predicted NOT to fit the GPU budget.
-    Cheap dry pass of p14 (plan_allocation: unique voxel blocks of every 2nd frame) + p15.budget memory model of the monolithic path;
-    falls back to monolithic when either piece is unavailable."""
+def _p14_plan(c: Ctx, fcfg):
+    """p14 dry allocation pass (cached for the monolithic fuse_session call): blocks touched at the requested voxel."""
+    if getattr(c, "p14_plan", None) is not None:
+        return c.p14_plan
+    from ..p13 import fuse as p13fuse
+    from ..p14 import tsdf
+    import numpy as np
+    fc = p13fuse.FuseConfig(depth_min=fcfg.filt.depth_min, depth_max=fcfg.filt.depth_max, stride=1, max_rgb_dt_ms=fcfg.max_rgb_dt_ms, rgb_scale=fcfg.rgb_scale)
+    fr = p13fuse.Frames(c.ex, c.tcsv, fc)
+    sel = list(range(0, len(fr.items), fcfg.frame_stride))
+    K = fr.cam_d.K_mat.astype(np.float64)
+    c.p14_plan = (tsdf.plan_allocation(c.ex, fr, sel, fcfg, K), len(sel))
+    c.fb_max = _frame_blocks_max(c, fr, sel, fcfg, K)
+    return c.p14_plan
+
+
+def _frame_blocks_max(c: Ctx, fr, sel, cfg, K, every=8) -> int:
+    """Largest number of voxel blocks one frame touches (sampled every 8th frame, +15 %): the integrate-temporaries term of the memory model
+    (p14's plan_allocation only reports the union)."""
+    import numpy as np
+    import open3d as o3d
+    import open3d.core as o3c
+    dev = o3c.Device(cfg.device)
+    v = o3d.t.geometry.VoxelBlockGrid(attr_names=("weight",), attr_dtypes=(o3c.float32,), attr_channels=((1),), voxel_size=cfg.voxel,
+                                      block_resolution=cfg.block_resolution, block_count=1000, device=dev)
+    intr = o3c.Tensor(K, o3c.float64); mult = float(cfg.trunc_max / cfg.voxel); best = 0
+    for n in sel[::every]:
+        k = fr.items[n][0]
+        z = c.ex.read(fr.di["file"][k]).copy()
+        z[(z < cfg.filt.depth_min * 1000) | (z > cfg.filt.depth_max * 1000)] = 0
+        if not z.any():
+            continue
+        T_dw = np.linalg.inv(fr.pose(fr.items[n][2]) @ fr.T_rd)
+        cc = v.compute_unique_block_coordinates(o3d.t.geometry.Image(o3c.Tensor(z, device=dev)), intr, o3c.Tensor(T_dw, o3c.float64), 1000.0,
+                                                float(z.max()) / 1000 + 0.01, mult)
+        best = max(best, len(cc))
+    del v
+    o3c.cuda.release_cache()
+    return int(best * 1.15)
+
+
+def _blocks_module():
     try:
-        from ..p13 import fuse as p13fuse
-        from ..p14 import tsdf
-        from . import budget
-        import numpy as np
-        fc = p13fuse.FuseConfig(depth_min=fcfg.filt.depth_min, depth_max=fcfg.filt.depth_max, stride=1, max_rgb_dt_ms=fcfg.max_rgb_dt_ms, rgb_scale=fcfg.rgb_scale)
-        fr = p13fuse.Frames(c.ex, c.tcsv, fc)
-        sel = list(range(0, len(fr.items), fcfg.frame_stride))
-        plan = tsdf.plan_allocation(c.ex, fr, sel, fcfg, fr.cam_d.K_mat.astype(np.float64))
-        nb = int(plan["blocks_at_requested_voxel"])
-        mono = float(budget.DEFAULT_MODEL.predict_monolithic(nb, 0))
-        use = mono > fcfg.gpu_budget_mib
-        c.log(f"fusion: auto: ~{nb} voxel blocks, monolithic peak predicted {mono:.0f} MiB vs budget {fcfg.gpu_budget_mib:.0f} MiB -> "
-              f"{'blocks' if use else 'monolithic'}")
-        return use
-    except Exception as e:
-        c.log(f"fusion: auto decision unavailable ({type(e).__name__}: {e}) -> monolithic")
-        return False
+        from . import blocktsdf as bt
+        return bt if hasattr(bt, "fuse_frames_blocks") else None
+    except Exception:
+        return None
+
+
+def _fuse_blocks_checked(c: Ctx, fcfg, bt, budget, bsz, decision):
+    """p15.blocktsdf with the plan made (and checked) BEFORE any fusion work: the voxel is never changed; not fitting -> VoxelBudgetError."""
+    import json as _json
+    from . import budget as B
+    from .bt_frames import SessionFrames
+    cdir = c.out / "bt_cache"
+    t0 = time.time()
+    src = SessionFrames(c.ex, c.tcsv, fcfg, cache_dir=cdir, sel=None, threads=8, log=c.log,
+                        progress=lambda f, m="": stage_ev("fusion", "progress", 0.02, m or "frame cache"))
+    t_cache = time.time() - t0
+    src.stats["trajectory"] = str(c.tcsv)
+    stage_ev("fusion", "progress", 0.04, "block planning (dry pass)")
+    plan = B.plan(src, fcfg, budget, block_size_m=bsz, mesh=fcfg.mesh, progress=lambda f, m="": stage_ev("fusion", "progress", 0.04 + 0.02 * f, m))
+    decision.update({"predicted_peak_mib": round(plan.predicted_peak_mib, 1), "monolithic_predicted_mib": round(plan.monolithic_mib, 1),
+                     "units": len(plan.units), "total_blocks": int(plan.total_blocks)})
+    if not plan.fits:
+        import shutil as _sh
+        _sh.rmtree(cdir, ignore_errors=True)
+        raise VoxelBudgetError(
+            f"requested voxel {fcfg.voxel * 1000:g} mm cannot be honoured: even block-wise fusion is predicted to peak at "
+            f"{plan.predicted_peak_mib:.0f} MiB > GPU budget {budget:.0f} MiB ({'; '.join(plan.warnings) or 'no unit fits'})",
+            suggestion=f"预测显存峰值 {plan.predicted_peak_mib:.0f} MiB 超过预算 {budget:.0f} MiB。" + SUGGESTIONS["voxel_budget"])
+    frep = bt.fuse_frames_blocks(src, c.out, fcfg, block_size_m=bsz, budget_mib=budget, log=c.log, plan_obj=plan,
+                                 progress=lambda f, msg="": stage_ev("fusion", "progress", 0.06 + 0.92 * float(f), msg),
+                                 extra_report={"frame_cache": {**src.cache_info, "dir": str(cdir), "seconds_total": t_cache}})
+    frep["timings_s"]["frame_cache_s"] = t_cache
+    frep["timings_s"]["load_filter_s"] += t_cache; frep["timings_s"]["total_s"] += t_cache
+    (c.out / "fuse_report.json").write_text(_json.dumps(frep, indent=1, default=float))
+    import shutil as _sh
+    _sh.rmtree(cdir, ignore_errors=True)
+    return frep
 
 
 def st_fusion(c: Ctx):
     from ..p14 import tsdf
     p = c.params
     t0 = time.time()
-    fcfg = tsdf.TSDFConfig(voxel=p["voxel"], gpu_budget_mib=(p["gpu_budget_mib"] or auto_gpu_budget()), trunc_mode=p["trunc_mode"],
+    budget = p["gpu_budget_mib"] or auto_gpu_budget()
+    fcfg = tsdf.TSDFConfig(voxel=p["voxel"], gpu_budget_mib=budget, trunc_mode=p["trunc_mode"], auto_voxel=False,        # NEVER coarsen silently
                            trunc_min=p["trunc_min"], trunc_max=p["trunc_max"], trunc_k=p["trunc_k"], trunc_b=p["trunc_b"],
                            min_weight=p["min_weight"], frame_stride=p["frame_stride"], color=p["color"])
     fcfg.filt.depth_min = p["depth_min"]; fcfg.filt.depth_max = p["depth_max"]
     from .monitor import gpu_free_mib
     free = gpu_free_mib()
-    if free is not None and free < fcfg.gpu_budget_mib + 2000:
-        print(f"WARN GPU: free {free:.0f} MiB < budget {fcfg.gpu_budget_mib:.0f} MiB + ~2 GB working set; "
-              f"p14 will coarsen the voxel automatically if the map does not fit (OOM risk if other users grow)", flush=True)
-    c.log(f"fusion: voxel {p['voxel'] * 1000:.0f} mm, GPU budget {fcfg.gpu_budget_mib} MiB (voxel is enlarged automatically if the map does not fit)")
-    mode = p["fusion_mode"]; used = "monolithic"; frep = None
+    if free is not None and free < budget + 2000:
+        print(f"WARN GPU: free {free:.0f} MiB < budget {budget:.0f} MiB + ~2 GB working set (OOM risk if other users grow)", flush=True)
+    mode = p["fusion_mode"]
+    c.log(f"fusion: voxel {p['voxel'] * 1000:g} mm (honoured exactly, never coarsened), GPU budget {budget} MiB, fusion_mode {mode}")
+    decision = {"path": None, "reason": "", "predicted_peak_mib": None, "budget_mib": budget, "monolithic_predicted_mib": None, "units": None}
+    fp = {"requested": {"mode": mode, "voxel_m": p["voxel"], "budget_mib": budget}, "decision": decision, "actual": None}
+    c.rep["fusion_path"] = fp
+    used = "monolithic"; frep = None
     with GpuLock("stage" if c.gpu_lock == "stage" else "none"):
         stage_ev("fusion", "progress", 0.01, "GPU lock acquired" if c.gpu_lock == "stage" else "start")
-        bt = None
-        if mode in ("blocks", "auto"):
-            try:
-                from . import blocktsdf as bt
-                if not hasattr(bt, "fuse_session_blocks"): bt = None
-            except Exception as e:
-                c.log(f"fusion: blocktsdf unavailable ({type(e).__name__}: {e})"); bt = None
+        bt = _blocks_module() if mode in ("blocks", "auto") else None
+        mono = None
+        if mode in ("monolithic", "auto"):
+            from . import budget as B
+            pl, nsel = _p14_plan(c, fcfg)
+            mono = float(B.DEFAULT_MODEL.predict_monolithic(int(pl["blocks_at_requested_voxel"]), int(getattr(c, "fb_max", 0))))
+            decision.update({"monolithic_predicted_mib": round(mono, 1), "total_blocks": int(pl["blocks_at_requested_voxel"]), "frame_blocks_max": int(getattr(c, "fb_max", 0))})
+        if mode == "blocks":
             if bt is None:
-                print(f"WARN fusion_mode={mode} requested but p15.blocktsdf is not available -> using monolithic TSDF", flush=True)
-            elif mode == "auto" and not _auto_wants_blocks(c, fcfg):
-                bt = None; c.log("fusion: auto -> monolithic (fits the budget)")
-        if bt is not None:
-            used = "blocks"
-            bsz = p["block_size_m"] or None
-            frep = _call_flex(bt.fuse_session_blocks, c.ex, c.tcsv, c.out, fcfg, block_size_m=bsz, budget_mib=fcfg.gpu_budget_mib, log=c.log,
-                              progress=lambda f, msg="": stage_ev("fusion", "progress", 0.02 + 0.95 * float(f), msg))
+                raise PipelineError("fusion_mode=blocks requested but p15.blocktsdf is not available", code="other", stage="fusion")
+            used = "blocks"; decision.update({"path": "blocks", "reason": "fusion_mode=blocks requested"})
+        elif mode == "monolithic":
+            decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1), "reason": "fusion_mode=monolithic requested"})
+            if mono > budget:
+                raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: the monolithic TSDF is predicted to peak at {mono:.0f} MiB "
+                                       f"> GPU budget {budget:.0f} MiB; refusing to coarsen the voxel",
+                                       suggestion=f"单体 TSDF 预测峰值 {mono:.0f} MiB 超过预算 {budget:.0f} MiB。" + SUGGESTIONS["voxel_budget"])
+        else:                                   # auto
+            if mono <= budget:
+                decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1),
+                                 "reason": f"monolithic peak predicted {mono:.0f} MiB <= budget {budget:.0f} MiB"})
+            elif bt is None:
+                raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB "
+                                       f"and block-wise fusion (p15.blocktsdf) is not available", suggestion=SUGGESTIONS["voxel_budget"])
+            else:
+                used = "blocks"
+                decision.update({"path": "blocks", "reason": f"monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB -> block-wise fusion"})
+        c.log(f"fusion: path {decision['path']} ({decision['reason']})")
+        if used == "blocks":
+            frep = _fuse_blocks_checked(c, fcfg, bt, budget, p["block_size_m"] or None, decision)
         else:
+            if decision["predicted_peak_mib"] is None: decision["predicted_peak_mib"] = round(mono, 1)
             restore = _fusion_progress_hooks(tsdf, c)
             try:
                 frep = tsdf.fuse_session(c.ex, c.tcsv, c.out, fcfg, log=c.log)
@@ -266,8 +379,15 @@ def st_fusion(c: Ctx):
     c.rep["fusion_mode_used"] = used
     c.timings["fusion_s"] = time.time() - t0
     c.voxel_used = c.rep["fusion"].get("voxel_used", p["voxel"])
-    return {"mode": used, "points": c.rep["fusion"].get("points"), "triangles": c.rep["fusion"].get("mesh_triangles"),
-            "voxel_used": c.voxel_used, "frames": c.rep["fusion"].get("frames_integrated"), "gpu_peak_mib": c.rep["fusion"].get("gpu_mem_this_process_mib_peak")}
+    if abs(c.voxel_used - p["voxel"]) > 1e-9:       # defence in depth: must never happen (auto_voxel is off)
+        raise VoxelBudgetError(f"internal: fusion used voxel {c.voxel_used} != requested {p['voxel']}")
+    fu = c.rep["fusion"]
+    fp["actual"] = {"path": used, "voxel_m": c.voxel_used, "voxel_changed": False, "gpu_peak_mib": fu.get("gpu_mem_this_process_mib_peak"),
+                    "gpu_peak_source": "process self-report (NVML per-pid); replaced by job-tree nvidia-smi sampling when the console ran the job",
+                    "host_peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1), "frames": fu.get("frames_integrated"),
+                    "points": fu.get("points"), "triangles": fu.get("mesh_triangles"), "seconds": round(time.time() - t0, 2)}
+    return {"mode": used, "points": fu.get("points"), "triangles": fu.get("mesh_triangles"),
+            "voxel_used": c.voxel_used, "frames": fu.get("frames_integrated"), "gpu_peak_mib": fu.get("gpu_mem_this_process_mib_peak")}
 
 
 def st_mesh_post(c: Ctx):
@@ -296,7 +416,7 @@ def st_assets(c: Ctx):
     from . import assets, exports, plyio
     t0 = time.time(); p = c.params
     res = assets.build_all(c.out, c.out / "viewer_cache", log=c.log, progress=lambda f, msg="": stage_ev("assets", "progress", 0.8 * f, msg))
-    if p["export_glb"]:
+    if p["export_glb"] and c.phase != "core":
         stage_ev("assets", "progress", 0.82, "GLB")
         mv = assets.mesh_variants(c.out); src = mv.get("clean") or mv.get("original")
         if src is not None:
@@ -305,7 +425,7 @@ def st_assets(c: Ctx):
             exports.write_glb(c.out / "map.glb", m["xyz"], m["rgb"], nrm, m["faces"], yup=True)
             c.rep["glb"] = {"ok": True, "bytes": (c.out / "map.glb").stat().st_size, "triangles": int(m["tri"]), "source": src.name,
                             "frame": "glTF y-up (VIO world z-up rotated: x,z,-y)", "decimated": False}
-    if p["export_viewer_html"] or p["export_figures"]:
+    if (p["export_viewer_html"] or p["export_figures"]) and c.phase != "core":
         import numpy as np, open3d as o3d
         from ..p14 import mapit, viewer
         if p["export_viewer_html"]:
@@ -325,6 +445,8 @@ def st_evaluate(c: Ctx):
         return "skipped:disabled"
     from ..p14 import geomq
     t0 = time.time()
+    if c.ex is None:
+        raise PipelineError("evaluate needs the ingest cache of the dataset (work dir) which is missing", stage="evaluate")
     c.rep["map_quality"] = geomq.evaluate_map(c.out / "map.ply", session=(c.ex, c.tcsv))
     c.timings["evaluation_s"] = time.time() - t0
     return {"s": round(c.timings["evaluation_s"], 1)}
@@ -334,8 +456,15 @@ FUNCS = {"ingest": st_ingest, "trajectory": st_trajectory, "fusion": st_fusion, 
 
 
 def write_report(c: Ctx, final=False):
-    c.rep["timings_s"] = {**c.timings, **({"total_s": time.time() - c.t_all} if final else {})}
-    c.rep["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    if c.phase == "post":
+        c.rep["timings_s"] = {**(c.rep.get("timings_s") or {}), **c.timings, **({"post_total_s": time.time() - c.t_all} if final else {})}
+    else:
+        c.rep["timings_s"] = {**c.timings, **({"total_s": time.time() - c.t_all} if final else {})}
+    c.rep["phases_done"] = sorted(set(c.rep.get("phases_done", [])) | ({"core"} if c.phase in ("core", "all") else {"post"} if c.phase == "post" else set()) | ({"post"} if c.phase == "all" else set()))
+    if c.phase != "post":
+        c.rep["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    else:
+        c.rep["post_peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     c.rep["outputs"] = {f: str(c.out / f) for f in ("map.pcd", "map.ply", "mesh.ply", "mesh_clean.ply", "mesh_lod1.ply", "mesh_lod2.ply", "map.glb", "trajectory.tum",
                                                     "mesh_quality.json", "viewer.html") if (c.out / f).exists()}
     c.rep["accuracy_note"] = ("No ground truth / measured reference exists in the session: all quality numbers are relative or self-consistency "
@@ -343,41 +472,71 @@ def write_report(c: Ctx, final=False):
     (c.out / "mapping_report.json").write_text(json.dumps(c.rep, indent=1, default=_json_default))
 
 
-def run(session_dir, out_dir, work_dir, params: dict | None = None, gpu_lock: str = "none", log=print) -> dict:
+def _prepare_post(c: Ctx):
+    """Post phase: continue from a finished core in c.out (report, trajectory, ingest cache)."""
+    rp = c.out / "mapping_report.json"
+    if not rp.exists() or not (c.out / "mesh.ply").exists() and not (c.out / "map.ply").exists():
+        raise PipelineError("post-processing needs a finished core reconstruction (mapping_report.json + map.ply/mesh.ply) in the run dir", stage="mesh_post")
+    c.rep = json.loads(rp.read_text())
+    c.rep["params"] = {**(c.rep.get("params") or {}), **c.params}
+    c.tcsv = c.out / "trajectory.csv"
+    c.voxel_used = (c.rep.get("fusion") or {}).get("voxel_used", c.params["voxel"])
+    c.ex = None; c.T_ = None
+    try:
+        from ..extract import Extracted
+        if (c.work / "extracted").exists():
+            c.ex = Extracted(c.work)
+    except Exception as e:
+        c.log(f"post: ingest cache not available ({type(e).__name__}: {e}); evaluate will be skipped")
+    if c.params["export_viewer_html"]:
+        from ..slam import pipeline as sp
+        c.T_ = sp.read_trajectory_csv(c.tcsv)[1]
+
+
+def run(session_dir, out_dir, work_dir, params: dict | None = None, gpu_lock: str = "none", log=print, phase: str = "all") -> dict:
+    if phase not in PHASE_STAGES:
+        raise PipelineError(f"phase must be one of {list(PHASE_STAGES)}")
     p = P.validate(params or {})
     raw = Path(session_dir).resolve(); out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     work = Path(work_dir); work.mkdir(parents=True, exist_ok=True)
-    c = Ctx(); c.raw, c.out, c.work, c.params, c.log, c.gpu_lock = raw, out, work, p, log, gpu_lock
-    c.t_all = time.time(); c.timings = {}
+    c = Ctx(); c.raw, c.out, c.work, c.params, c.log, c.gpu_lock, c.phase = raw, out, work, p, log, gpu_lock, phase
+    c.t_all = time.time(); c.timings = {}; c.p14_plan = None
     c.rep = {"tool": "insight_mapping.p15.pipeline", "session": str(raw), "session_id": raw.name, "route": p["route"], "voxel_m": p["voxel"], "params": p}
-    emit(ev="started", pid=__import__("os").getpid())
+    emit(ev="started", pid=__import__("os").getpid(), phase=phase)
+    if phase == "post":
+        _prepare_post(c)
     summary = {}
-    for name in STAGES:
+    for name in PHASE_STAGES[phase]:
         t0 = time.time()
         stage_ev(name, "start", 0.0)
         try:
-            r = FUNCS[name](c)
+            if phase == "post" and name == "evaluate" and c.ex is None and p["evaluate"]:
+                r = "skipped:no ingest cache"
+            else:
+                r = FUNCS[name](c)
         except BaseException as e:
             tb = traceback.format_exc()
             print(tb, flush=True)
-            stage_ev(name, "failed", None, f"{type(e).__name__}: {e}")
+            msg = f"{type(e).__name__}: {e}"
+            stage_ev(name, "failed", None, msg)
             c.timings[f"{name}_failed_s"] = time.time() - t0
             try: write_report(c)
             except Exception: pass
             if isinstance(e, KeyboardInterrupt): raise
-            raise PipelineError(f"stage {name} failed: {type(e).__name__}: {e}") from e
+            code = getattr(e, "code", None) or classify_error(msg)
+            raise PipelineError(f"stage {name} failed: {msg}", code=code, suggestion=getattr(e, "suggestion", None) or SUGGESTIONS.get(code), stage=name) from e
         if isinstance(r, str) and r.startswith("skipped"):
             stage_ev(name, "skipped", 1.0, r.split(":", 1)[1] if ":" in r else "")
         else:
             stage_ev(name, "done", 1.0, "", {**(r if isinstance(r, dict) else {}), "elapsed_s": round(time.time() - t0, 2)})
             if name == "fusion": summary = r
-            if name == "fusion": write_report(c)
+            if name == "fusion": write_report(c)             # light report right after fusion (the run is already usable)
     write_report(c, final=True)
     fu = c.rep.get("fusion", {})
-    res = {"points": fu.get("points"), "triangles": fu.get("mesh_triangles"), "voxel_m": c.voxel_used, "fusion_mode": c.rep.get("fusion_mode_used"),
-           "timings_s": c.rep["timings_s"], "peak_rss_mib": c.rep["peak_rss_mib"]}
+    res = {"phase": phase, "points": fu.get("points"), "triangles": fu.get("mesh_triangles"), "voxel_m": c.voxel_used, "fusion_mode": c.rep.get("fusion_mode_used"),
+           "timings_s": c.rep["timings_s"], "peak_rss_mib": c.rep.get("peak_rss_mib"), "fusion_path": c.rep.get("fusion_path")}
     emit(ev="done", summary=res)
-    log(f"pipeline: done in {c.rep['timings_s']['total_s']:.0f}s -> {out}")
+    log(f"pipeline[{phase}]: done in {time.time() - c.t_all:.0f}s -> {out}")
     return c.rep
 
 
@@ -386,12 +545,14 @@ def main(argv=None):
     ap.add_argument("session"); ap.add_argument("--out", required=True); ap.add_argument("--work", required=True)
     ap.add_argument("--params", help="JSON file with parameters (missing keys = defaults)")
     ap.add_argument("--gpu-lock", choices=["stage", "none"], default="none", help="take flock /tmp/p15_gpu.lock around the fusion stage (use 'none' when the whole command is wrapped by flock)")
+    ap.add_argument("--phase", choices=list(PHASE_STAGES), default="all", help="core = ingest/trajectory/fusion/assets (original LODs, viewable); post = mesh_post/assets/evaluate; all = legacy single pass")
     a = ap.parse_args(argv)
     prm = json.loads(Path(a.params).read_text()) if a.params else {}
     try:
-        run(a.session, a.out, a.work, prm, a.gpu_lock)
+        run(a.session, a.out, a.work, prm, a.gpu_lock, phase=a.phase)
     except (PipelineError, P.ParamError) as e:
-        print(f"pipeline FAILED: {e}", flush=True); emit(ev="failed", error=str(e)); sys.exit(1)
+        print(f"pipeline FAILED: {e}", flush=True)
+        emit(ev="failed", error=str(e), code=getattr(e, "code", None), suggestion=getattr(e, "suggestion", None), stage=getattr(e, "stage", None)); sys.exit(1)
 
 
 if __name__ == "__main__":

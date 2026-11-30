@@ -18,12 +18,14 @@ def _p(key, label, typ, default, group, help, advanced=False, min=None, max=None
 
 
 SCHEMA: list[dict] = [
+    _p("mode", "重建模式", "choice", "standard", G_BASIC, "fast / standard / fine = 一组参数预设（见 modes）；显式给出的参数覆盖预设。体素始终按所请求的值执行，放不下时任务明确失败而不是静默放大。", choices=["fast", "standard", "fine"]),
+    _p("auto_post", "自动后处理", "bool", False, G_MESH, "核心重建完成后自动排队后处理任务（fine 预设为 true）；否则在界面手动触发。", advanced=True),
     _p("voxel", "体素大小", "float", 0.01, G_BASIC, "TSDF 体素边长。越小细节越多、显存越大；超出显存预算时 p14 会自动放大体素。", min=0.003, max=0.08, unit="m", step=0.001),
     _p("route", "轨迹路线", "choice", "fused", G_BASIC, "fused = VIO 旋转 + 视觉平移 + 回环优化（P1.4 最优）；vio = 仅使用 VIO 位姿。", choices=["fused", "vio"]),
     _p("loops", "回环闭合", "bool", True, G_BASIC, "fused 路线下启用经验证的回环约束（仅对有回环的数据有意义）。"),
     _p("frame_stride", "帧步长", "int", 1, G_BASIC, "每 N 帧深度取 1 帧参与融合；>1 更快但更稀疏。", min=1, max=20),
     _p("color", "RGB 上色", "bool", True, G_BASIC, "按标定把 RGB 投影到深度点上色（带 z-buffer 遮挡判断）。"),
-    _p("fusion_mode", "融合模式", "choice", "monolithic", G_FUSION, "monolithic = 单个 TSDF（P1.4）；blocks = 分块 TSDF（大场景，显存受控）；auto = 显存预估不足时自动分块。",
+    _p("fusion_mode", "融合模式", "choice", "auto", G_FUSION, "monolithic = 单个 TSDF（P1.4）；blocks = 分块 TSDF（大场景，显存受控）；auto = 显存预估不足时自动分块。",
        choices=["monolithic", "blocks", "auto"]),
     _p("depth_min", "最小深度", "float", 0.25, G_FUSION, "深度滤波下限。", min=0.05, max=2.0, unit="m", step=0.05, advanced=True),
     _p("depth_max", "最大深度", "float", 3.0, G_FUSION, "深度滤波上限（远处立体深度噪声按 z² 增长）。", min=0.5, max=20.0, unit="m", step=0.5),
@@ -82,8 +84,11 @@ def _coerce(p: dict, v):
 
 
 def validate(params: dict | None, strict: bool = True) -> dict:
-    """Return the full normalised parameter dict (defaults filled).  Raises ParamError with all problems found."""
-    params = dict(params or {})
+    """Return the full normalised parameter dict (defaults + mode preset filled).  Raises ParamError with all problems found."""
+    params = dict(params or {}) if isinstance(params, dict) or params is None else params
+    if isinstance(params, dict) and params.get("mode") in ("fast", "standard", "fine"):
+        from . import modes
+        params = modes.apply(params)
     errs, out = [], dict(DEFAULTS)
     if not isinstance(params, dict):
         raise ParamError([{"key": "params", "msg": "must be an object"}])
@@ -119,6 +124,12 @@ def validate(params: dict | None, strict: bool = True) -> dict:
 
 def schema() -> list[dict]:
     return [dict(p) for p in SCHEMA]
+
+
+def schema_doc() -> dict:
+    """Payload of GET /api/params/schema: {params, modes, default_mode}."""
+    from . import modes
+    return {"params": schema(), "modes": modes.modes(), "default_mode": modes.DEFAULT_MODE}
 
 
 def tsdf_config_overrides(p: dict) -> dict:

@@ -8,18 +8,19 @@ export const bus = {
 
 /** Server-derived state (not persisted). */
 export const S = {
-  datasets: [], runs: [], jobs: [], schema: [],
+  datasets: [], runs: [], jobs: [], schema: [], modes: [], defaultMode: 'standard', mode: null,
   datasetId: null, runId: null, run: null, layers: null,
   measurements: [], conn: 'connecting', resources: null,
 };
 
 const DEFAULT_UI = {
   layers: { points: true, mesh: true, trajectory: true, meshVariant: 'original', lod: 'auto' },
+  measure: { exact: true },
   view: { pointSize: 2.5, atten: false, color: 'rgb', light: true, bg: 'dark', bbox: false, axes: true, wire: false, zclip: false, zmin: 0, zmax: 1, fov: 50 },
   layout: { left: true, right: true, dock: true, dockH: 260, rightTab: 'layers', dockTab: 'jobs', leftW: 320, rightW: 300 },
 };
 function load() {
-  try { const o = JSON.parse(localStorage.getItem('p15.ui') || '{}'); return { layers: { ...DEFAULT_UI.layers, ...o.layers }, view: { ...DEFAULT_UI.view, ...o.view }, layout: { ...DEFAULT_UI.layout, ...o.layout } }; }
+  try { const o = JSON.parse(localStorage.getItem('p15.ui') || '{}'); return { layers: { ...DEFAULT_UI.layers, ...o.layers }, measure: { ...DEFAULT_UI.measure, ...o.measure }, view: { ...DEFAULT_UI.view, ...o.view }, layout: { ...DEFAULT_UI.layout, ...o.layout } }; }
   catch { return structuredClone(DEFAULT_UI); }
 }
 export const UI = load();

@@ -1,0 +1,42 @@
+/* components.css — P1.6 console widgets (run bar, mode picker, job failure, measurement provenance). Tokens from theme.css only. */
+/* ---- top bar: current run label */
+#topbar .cur { font-size: var(--fs-sm); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 38vw; }
+
+/* ---- reconstruction form: mode picker */
+.params { display: flex; flex-direction: column; gap: var(--sp-2); }
+.modeseg { border-radius: var(--r-lg); } .modeseg button { padding: 9px 4px; font-size: var(--fs-md); font-weight: 600; }
+.modeseg button.on { background: var(--accent); color: var(--accent-fg); }
+.modeinfo { font-size: var(--fs-sm); color: var(--text-dim); display: flex; flex-direction: column; gap: 2px; min-height: 40px; } .modeinfo .ms { color: var(--text); } .modeinfo .mt { color: var(--c-info); } .modeinfo .mp { color: var(--text-mute); font-size: var(--fs-xs); }
+details.advroot { border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); } details.advroot > summary { cursor: pointer; padding: 7px 10px; font-size: var(--fs-sm); color: var(--text-dim); } details.advroot[open] > summary { color: var(--accent); border-bottom: 1px solid var(--border); } details.advroot .cnt { color: var(--accent); }
+.advbody { padding: 6px 8px 10px; } .advbody .actions { flex-direction: row; justify-content: flex-end; }
+
+/* ---- run bar (right panel header) */
+.runbar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; }
+.runbar .rb-1, .runbar .rb-3 { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .runbar .nm { font-weight: 700; font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; } .runbar .lbl { font-size: var(--fs-xs); color: var(--text-dim); }
+.runbar .rb-2 .chip { white-space: normal; line-height: 1.35; padding: 2px 8px; border-radius: var(--r-md); } .runbar .btn.sm.primary { padding: 3px 10px; }
+.vp-runbadge { position: absolute; left: 0; bottom: 56px; font-size: var(--fs-xs); pointer-events: none !important; } .vp-runbadge .chip { background: var(--panel-bg); border-color: var(--border); }
+.vp-runbadge .chip.err { border-color: var(--c-err); }
+.vp-empty.wait .big { color: var(--c-info); animation: pulse 1.4s infinite; }
+
+/* ---- job cards: info row + structured failure */
+.job.post { border-left: 3px solid var(--c-info); } .job .jinfo { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; } .job .jinfo .chip { white-space: normal; }
+.jfail { margin-top: 8px; padding: 8px 10px; border: 1px solid rgba(255, 107, 107, .5); border-radius: var(--r-md); background: var(--err-bg); font-size: var(--fs-xs); }
+.jfail .jf-h { display: flex; align-items: center; gap: 8px; color: var(--c-err); margin-bottom: 4px; } .jfail .jf-m { color: var(--text-on-err); font-family: var(--font-mono); word-break: break-word; }
+.jfail .jf-l { margin: 6px 0; padding: 6px 8px; max-height: 120px; overflow: auto; background: var(--bg); border-radius: var(--r-sm); color: var(--text-dim); white-space: pre-wrap; }
+.jfail .jf-s { margin-top: 4px; color: var(--text); padding: 4px 8px; border-left: 3px solid var(--c-warn); background: var(--warn-bg); } .jfail .jf-s b { color: var(--c-warn); }
+
+/* ---- fusion detail */
+.fusion-detail { display: flex; flex-direction: column; gap: 6px; } .fusion-head .chip { white-space: normal; }
+
+/* ---- measurement provenance */
+.pickb { max-width: 150px; white-space: normal; line-height: 1.25; } .pickb .spin, .mlabel small.pk.info::before { display: inline-block; }
+i.spin { width: 9px; height: 9px; margin-right: 4px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+.mitem.approx { border-color: var(--c-approx); background: rgba(255, 159, 67, .06); } .mitem.pend { opacity: .85; }
+.mitem .l1 .chip { flex: none; } .mitem .l2 { display: flex; flex-direction: column; gap: 1px; } .mitem .srcline { flex-wrap: wrap; display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: var(--fs-xs); color: var(--text-dim); } .mitem .srcline .errv.mid { color: var(--c-approx); }
+.mlabel.approx { border-color: var(--c-approx); } .mlabel.pend { border-style: dashed; } .mlabel small.pk.ok { color: var(--c-ok); } .mlabel small.pk.warn { color: var(--c-approx); } .mlabel small.pk.info { color: var(--c-info); }
+
+/* ---- logs: toolbar tweaks */
+.logs .toolbar { flex-wrap: wrap; } .logs .scope { color: var(--accent); font-size: var(--fs-xs); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logs .toolbar .btn.danger { border-color: var(--c-err); }
+
+.accbox:empty { display: none; } .accbox { padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); } .accbox .acc-h { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }

@@ -14,6 +14,7 @@ import { LayerLoader } from './loader.js';
 import { VBuf, buildStatic, buildTraj, frustum } from './scene_overlays.js';
 import { UI, bus } from './state.js';
 import { api } from './api.js';
+import { exactLodMode } from './pick_bound.js';
 
 export const BACKGROUNDS = { dark: ['#0a0e15', '#1b2433'], black: ['#000000', '#05070a'], gray: ['#3b4048', '#5b616c'], white: ['#dfe5ec', '#ffffff'] };
 const D2R = Math.PI / 180;
@@ -55,7 +56,7 @@ export class Viewer {
 
   // ------------------------------------------------------------------ run / layers
   setRun(runId, info) {
-    this.runId = runId; this.traj = null; this.frameIdx = null; this.loadState = {};
+    this.runId = runId; this.traj = null; this.frameIdx = null; this.loadState = {}; this.firstDraw = false;
     if (this.ok) this.loader.clearAll();
     this.bbox = info?.bbox || null; this.setBBox(this.bbox);
     this.trajDirty = true; this.staticDirty = true; this.bufs.traj.reset(); this.bufs.trajDots.reset();
@@ -78,10 +79,17 @@ export class Viewer {
     if (layer !== 'points' && layer !== 'mesh') return;
     if (!UI.layers[layer]) { this.loader.clear(layer); this.loadState[layer] = { state: 'idle' }; bus.emit('viewer:load', { layer, state: 'idle' }); this.invalidate(); return; }
     const info = this.layers_info?.[layer];
-    this.loader.start(this.runId, layer, { variant: layer === 'mesh' ? UI.layers.meshVariant : 'original', lodMode: UI.layers.lod, maxLod: 2 });
+    this.loader.start(this.runId, layer, { variant: layer === 'mesh' ? UI.layers.meshVariant : 'original', lodMode: this.lodOverride || UI.layers.lod, maxLod: 2 });
+  }
+  /** "测量时强制原始几何": while measuring, load the highest LOD (full original when it fits the memory budget); restore afterwards. */
+  setMeasureGeometry(on) {
+    const want = on && UI.measure.exact && !['auto', '2', 'full'].includes(String(UI.layers.lod)) ? exactLodMode() : null;
+    if (want === (this.lodOverride || null)) return;
+    this.lodOverride = want; this.reloadLayer('points'); this.reloadLayer('mesh');
   }
   onLoad(ev) {
     this.loadState[ev.layer] = ev;
+    if (ev.state === 'level' || ev.state === 'done' || ev.state === 'error') (window.__p15perf ||= []).push({ layer: ev.layer, state: ev.state, lod: ev.lod, count: ev.count, tris: ev.tris, t: performance.now() });
     if (ev.state === 'level') {
       const s = this.loader.slot(ev.layer), o = s.levels[s.levels.length - 1]?.obj;
       if (o && !this.bbox) { this.setBBox([o.bmin, o.bmin.map((v, i) => v + o.ext[i])]); this.cam.fit(this.cbox(), 0); this.staticDirty = true; }
@@ -150,7 +158,7 @@ export class Viewer {
     if (this.measDirty) {
       const L = this.bufs.meas.reset(), D = this.bufs.measDots.reset(), m = this.meas;
       const add = (a, b, col, sz) => { L.line([a[0] - c[0], a[1] - c[1], a[2] - c[2]], [b[0] - c[0], b[1] - c[1], b[2] - c[2]], col); for (const p of [a, b]) D.v(p[0] - c[0], p[1] - c[1], p[2] - c[2], col, sz); };
-      for (const it of m.list) add(it.a, it.b, it.id === m.sel ? [1, 0.85, 0.2, 1] : [0.2, 0.9, 1, 1], it.id === m.sel ? 11 : 9);
+      for (const it of m.list) { const approx = it.pending || (it.pick_source && !/^original/.test(it.pick_source)); add(it.a, it.b, it.id === m.sel ? [1, 0.85, 0.2, 1] : approx ? [1, 0.62, 0.2, 1] : [0.2, 0.9, 1, 1], it.id === m.sel ? 11 : 9); }
       if (m.prov) { if (m.prov.b) add(m.prov.a, m.prov.b, [1, 1, 1, 0.9], 9); else D.v(m.prov.a[0] - c[0], m.prov.a[1] - c[1], m.prov.a[2] - c[2], [1, 1, 1, 1], 11); }
       this.r.setOverlay(this.ov.meas, L.a, L.n, 'lines'); this.r.setOverlay(this.ov.measDots, D.a, D.n, 'points'); this.measDirty = false;
     }
@@ -202,6 +210,7 @@ export class Viewer {
     r.drawOverlay(this.ov.frus, P, { depth: false }); r.drawOverlay(this.ov.frus, P, { dots: 'plain', depth: false });
     r.drawOverlay(this.ov.meas, P, { depth: true }); r.drawOverlay(this.ov.meas, P, { depth: false, alpha: 0.35 }); r.drawOverlay(this.ov.measDots, P, { dots: true, depth: false });
     this.stats = { pts, tris, ms: performance.now() - t0, moving };
+    if ((pts || tris) && !this.firstDraw) { this.firstDraw = true; (window.__p15perf ||= []).push({ layer: 'viewer', state: 'firstDraw', t: performance.now(), pts, tris }); }
     for (const f of this.onFrame) f(this);
     this.frames++; if (now - this.lastStat > 1000) { this.fps = this.frames * 1000 / (now - this.lastStat); this.frames = 0; this.lastStat = now; bus.emit('viewer:stats', { ...this.stats, fps: this.fps }); }
   }

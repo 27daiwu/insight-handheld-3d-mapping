@@ -1,0 +1,9 @@
+id,type,from_to,direction,measured_value,unit,u_1sigma_mm,instrument,measured_date,measurer,scene_unchanged,reading_1,reading_2,reading_3,console_label,notes
+B01,distance_points,M01 -> M02,horizontal x,,m,,,,,,,,,B01,
+B02,distance_points,M02 -> M03,horizontal y (perpendicular to B01),,m,,,,,,,,,B02,
+B03,distance_points,M01 -> M03,diagonal / third direction,,m,,,,,,,,,B03,
+H01,distance_points,floor marker M04 -> ceiling above it,vertical,,m,,,,,,,,,H01,
+W01,distance_points,wall -> opposite wall (laser perpendicular),horizontal,,m,,,,,,,,,W01,
+W02,distance_points,second wall pair,other horizontal direction,,m,,,,,,,,,W02,
+K01,known_object,table long edge,,,m,,,,,,,,,K01,
+K02,known_object,table short edge (optional),,,m,,,,,,,,,K02,

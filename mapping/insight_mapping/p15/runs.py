@@ -33,6 +33,19 @@ def atomic_json(path: Path, obj):
     os.replace(tmp, path)
 
 
+def fusion_badge(fp: dict | None) -> dict | None:
+    """Compact fusion_path for run lists: {path, voxel_m, gpu_peak_mib, badge:"blocks · 10 mm · 3.4 GB"}."""
+    if not fp:
+        return None
+    act, dec = fp.get("actual") or {}, fp.get("decision") or {}
+    path = act.get("path") or dec.get("path"); vox = act.get("voxel_m") or (fp.get("requested") or {}).get("voxel_m")
+    gpu = act.get("gpu_peak_mib")
+    parts = [path or "?"]
+    if vox: parts.append(f"{vox * 1000:g} mm")
+    if gpu: parts.append(f"{gpu / 1024:.1f} GB")
+    return {"path": path, "voxel_m": vox, "gpu_peak_mib": gpu, "badge": " · ".join(parts)}
+
+
 class Run:
     def __init__(self, run_id, dir: Path, meta: Path, readonly: bool):
         self.run_id, self.dir, self.meta, self.readonly = run_id, Path(dir), Path(meta), readonly
@@ -146,7 +159,7 @@ class RunStore:
         if run is None:
             return None
         rj = self.read_run_json(run)
-        key = tuple((run.dir / n).stat().st_mtime_ns if (run.dir / n).exists() else 0 for n in ("run.json", "mapping_report.json", "map.ply", "mesh.ply", "mesh_clean.ply"))
+        key = tuple((run.dir / n).stat().st_mtime_ns if (run.dir / n).exists() else 0 for n in ("run.json", "mapping_report.json", "map.ply", "mesh.ply", "mesh_clean.ply", "mesh_quality.json"))
         c = self._sum_cache.get(run_id)
         if c and c[0] == key and rj.get("state") == c[1].get("state"):
             return c[1]
@@ -162,7 +175,11 @@ class RunStore:
         except Exception:
             pass
         layers = [n for n, ok in (("points", mp.exists()), ("mesh", mm.exists()), ("trajectory", (run.dir / "trajectory.csv").exists())) if ok]
+        fp = rep.get("fusion_path") or None
         out = {"run_id": run_id, "dataset_id": rj.get("dataset_id"), "created": rj.get("created"), "state": rj.get("state"),
+               "viewable": rj.get("state") in ("core_done", "done") and (mp.exists() or mm.exists()), "mode": (rj.get("params") or {}).get("mode"),
+               "post_state": (rj.get("post") or {}).get("state") or ("done" if (run.dir / "mesh_quality.json").exists() else "none"),
+               "post_job_id": (rj.get("post") or {}).get("job_id"), "fusion_path": fusion_badge(fp),
                "points": points, "triangles": tris, "voxel_m": fu.get("voxel_used") or rep.get("voxel_m") or (rj.get("params") or {}).get("voxel"),
                "layers": layers, "has_mesh_clean": (run.dir / "mesh_clean.ply").exists(), "imported": run.readonly,
                "tag": rj.get("tag"), "job_id": rj.get("job_id"), "error": rj.get("error")}
@@ -198,10 +215,22 @@ class RunStore:
             if run is None or run.readonly:
                 continue
             rj = self.read_run_json(run)
+            post = rj.get("post") or {}
+            if post.get("state") in ("queued", "running"):          # POST job of a previous server: run stays viewable with original variants
+                self._kill_orphan(post.get("pid"), run)
+                post.update({"state": "failed", "error": "interrupted", "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                             "failure": {"stage": post.get("stage"), "message": "interrupted", "last_lines": [], "code": "interrupted",
+                                         "suggestion": "服务器重启时后处理被中断：在运行详情里重新点击“后处理”。"}})
+                for st in post.get("stages", []):
+                    if st.get("state") == "running": st["state"] = "failed"
+                rj["post"] = post; atomic_json(run.dir / "run.json", rj); hit.append(rid)
             if rj.get("state") in ("queued", "running"):
                 pid = rj.get("pid")
                 self._kill_orphan(pid, run)
-                rj.update({"state": "failed", "error": "interrupted", "finished": time.strftime("%Y-%m-%dT%H:%M:%S")})
+                rj.update({"state": "failed", "error": "interrupted", "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                           "failure": {"stage": next((x.get("name") for x in rj.get("stages", []) if x.get("state") == "running"), rj.get("stage")),
+                                       "message": "interrupted", "last_lines": [], "code": "interrupted",
+                                       "suggestion": "服务器重启或任务被中断：重新提交（缓存保留，重跑会很快）。"}})
                 for st in rj.get("stages", []):
                     if st.get("state") in ("running", "pending"):
                         st["state"] = "failed" if st["state"] == "running" else "pending"
@@ -235,13 +264,18 @@ class RunStore:
         run.meta.mkdir(parents=True, exist_ok=True)
         atomic_json(self._mpath(run), items)
 
-    def add_measurement(self, run_id, a, b, label="", layer=None) -> dict:
+    def add_measurement(self, run_id, a, b, label="", layer=None, extra: dict | None = None) -> dict:
+        """a,b = the points the distance is computed from (refined original-geometry points when picked exactly);
+        extra = a_input, b_input, pick_source, pick_error_bound_m, a_pick, b_pick (see docs: measurement fields)."""
         import math
         with self._lock:
             run = self.get(run_id); items = self.measurements(run_id)
             m = {"id": uuid.uuid4().hex[:8], "a": [float(x) for x in a], "b": [float(x) for x in b],
                  "distance_m": float(math.dist(a, b)), "label": label or f"M{len(items) + 1}", "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                 "layer": layer, "run_id": run_id, "reference_m": None, "reference_source": None}
+                 "layer": layer, "run_id": run_id, "reference_m": None, "reference_source": None,
+                 "a_input": [float(x) for x in a], "b_input": [float(x) for x in b], "pick_source": "lod_unrefined", "pick_error_bound_m": None,
+                 "a_pick": None, "b_pick": None}
+            if extra: m.update(extra)
             items.append(m); self._save_m(run, items)
             return m
 
@@ -251,6 +285,9 @@ class RunStore:
             for m in items:
                 if m["id"] == mid:
                     m.update(patch)
+                    if "a" in patch or "b" in patch:
+                        import math
+                        m["distance_m"] = float(math.dist(m["a"], m["b"]))
                     ref = m.get("reference_m")
                     m["error_m"] = (m["distance_m"] - ref) if ref else None
                     m["scale_ratio"] = (m["distance_m"] / ref) if ref else None

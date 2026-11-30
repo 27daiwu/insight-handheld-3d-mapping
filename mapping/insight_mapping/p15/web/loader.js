@@ -47,7 +47,7 @@ export class LayerLoader {
         });
         if (ctl.signal.aborted) return;
         // the next finer level replaces the previous one, except the coarsest which stays as the "moving" proxy
-        const obj = this.r.upload(c);
+        const obj = await this.r.uploadAsync(c, ctl.signal); if (ctl.signal.aborted) { this.r.free(obj); return; }
         if (s.levels.length > 1) this.r.free(s.levels.pop().obj);
         s.levels.push({ lod: lod ?? 'x', obj });
         // skip redundant refinement when the server returned the same count (e.g. small clouds)

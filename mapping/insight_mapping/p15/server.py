@@ -20,7 +20,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
-from . import assets, exports, params as P
+from . import assets, exports, params as P, pick
 from .datasets import Datasets
 from .logbus import LogBus
 from .monitor import Monitor
@@ -74,6 +74,8 @@ def create_app(cfg: Config) -> Flask:
     ds = Datasets(cfg.sessions_root, store)
     mon = Monitor(cfg.data_dir, bus)
     astore = assets.AssetStore()
+    scenes = pick.SceneStore()
+    assets.BOUNDS_HOOK = lambda rd, cd: pick.ensure_bounds_async(scenes, Path(rd).name, rd, cd)
     app.store, app.bus, app.ds, app.monitor, app.cfg = store, bus, ds, mon, cfg
     app.jm = None
     interrupted = store.mark_interrupted()
@@ -172,7 +174,10 @@ def create_app(cfg: Config) -> Flask:
         return jsonify(d) if d else err(f"unknown dataset {did!r}", 404)
 
     @app.get("/api/params/schema")
-    def api_schema(): return jsonify(P.schema())
+    def api_schema():
+        if request.args.get("format") == "list":            # legacy P1.5 shape
+            return jsonify(P.schema())
+        return jsonify(P.schema_doc())
 
     # ------------------------------------------------------------------ jobs
     def need_jm():
@@ -208,6 +213,19 @@ def create_app(cfg: Config) -> Flask:
         if not valid_id(jid): return err("unknown job", 404)
         ok = need_jm().cancel(jid)
         return jsonify({"ok": True}) if ok else err("unknown job or not cancellable", 404)
+
+    @app.post("/api/runs/<rid>/postprocess")
+    def api_postprocess(rid):
+        jm = need_jm(); run = get_run(rid)
+        if run.readonly: return err("imported read-only runs cannot be post-processed", 403)
+        d = body(); opts = d.get("options") or {}
+        if not isinstance(opts, dict): return err("options must be an object", 400)
+        try:
+            return jsonify(jm.submit_post(rid, opts)), 201
+        except PermissionError as e:
+            return err(str(e), 409)
+        except (ValueError, P.ParamError) as e:
+            return err(str(e), 400, **({"errors": e.errors} if isinstance(e, P.ParamError) else {}))
 
     # ------------------------------------------------------------------ logs / events / resources
     @app.get("/api/logs")
@@ -262,7 +280,7 @@ def create_app(cfg: Config) -> Flask:
         out["fusion"] = {k: v for k, v in fu.items() if k not in ("config", "alloc_plan")}
         if "alloc_plan" in fu: out["fusion"]["alloc_plan"] = {k: v for k, v in fu["alloc_plan"].items() if not isinstance(v, (list, dict)) or len(str(v)) < 200}
         if "map_quality" in rep: out["map_quality"] = rep["map_quality"]
-        for k in ("p15", "mesh_post", "fusion_mode"):
+        for k in ("p15", "mesh_post", "fusion_mode", "fusion_path", "phases_done"):
             if k in rep: out[k] = rep[k]
         return out
 
@@ -279,6 +297,8 @@ def create_app(cfg: Config) -> Flask:
                 q = json.loads(mq.read_text()); d["mesh_quality"] = q if len(mq.read_bytes()) < 60000 else {k: v for k, v in q.items() if not isinstance(v, (list, dict))}
             except Exception: d["mesh_quality"] = None
         d["imported"] = run.readonly
+        d["viewable"] = (d["summary"] or {}).get("viewable")
+        d["fusion_path"] = (d["mapping_report"] or {}).get("fusion_path")
         try: d["layer_manifest"] = assets.layer_manifest(run.dir, run.cache_dir)
         except Exception as e: d["layer_manifest"] = {"error": str(e)}
         return jsonify(d)
@@ -341,15 +361,55 @@ def create_app(cfg: Config) -> Flask:
     def api_meas(rid):
         get_run(rid); return jsonify(store.measurements(rid))
 
+    def _default_bound(run, layer, variant=None, lod=None):
+        """Real display error bound (m) of the LOD the user clicks on: client hint (variant/lod) else the default display LOD0 (the UI's first frame)."""
+        try:
+            b = pick.bounds_for(run.dir, run.cache_dir)
+            if b["missing"]: assets.layer_manifest(run.dir, run.cache_dir)           # triggers background computation
+            lod = int(lod) if lod is not None else 0
+            if layer == "points": return b["points"].get(lod)
+            mv = assets.mesh_variants(run.dir)
+            v = variant if variant in mv else ("clean" if "clean" in mv else "original")
+            return (b["mesh"].get(v) or {}).get(lod)
+        except Exception:
+            return None
+
+    def _refine_pair(run, rid, pa, pb, radius=pick.DEFAULT_RADIUS, wait_s=20.0):
+        """Server-side exact refinement of two clicks on the ORIGINAL geometry -> (a, b, extra) or raises pick.PickError / pick.Building."""
+        r = pick.refine(scenes, rid, run.dir, [pa, pb], radius, "auto", wait_s=wait_s)["results"]
+        ra, rb = r
+        pa_, pb_ = (ra["point"] if ra["snap"] != "none" else pa), (rb["point"] if rb["snap"] != "none" else pb)
+        srcs = {ra["source"] if ra["snap"] != "none" else "lod_unrefined", rb["source"] if rb["snap"] != "none" else "lod_unrefined"}
+        src = srcs.pop() if len(srcs) == 1 else "lod_unrefined"
+        info = lambda x: {"source": x["source"] if x["snap"] != "none" else "lod_unrefined", "triangle": x["triangle"], "snap": x["snap"],
+                          "dist_to_input_m": x["dist_to_input_m"], "radius_used_m": x["radius_used_m"]}
+        return pa_, pb_, {"a_input": list(pa), "b_input": list(pb), "pick_source": src, "pick_error_bound_m": None if src != "lod_unrefined" else None,
+                          "a_pick": info(ra), "b_pick": info(rb)}
+
     @app.post("/api/runs/<rid>/measurements")
     def api_meas_add(rid):
-        get_run(rid); d = body()
+        run = get_run(rid); d = body()
         try: a, b = _pt(d.get("a")), _pt(d.get("b"))
         except ValueError as e: return err(str(e), 400)
         label, layer = d.get("label", ""), d.get("layer")
         if not isinstance(label, str) or len(label) > 200: return err("label must be a string <= 200 chars", 400)
         if layer not in (None, "points", "mesh", "trajectory"): return err("layer must be points|mesh|trajectory", 400)
-        return jsonify(store.add_measurement(rid, a, b, label, layer)), 201
+        refine = d.get("refine", True)
+        bound = d.get("pick_error_bound_m")
+        if bound is not None and (isinstance(bound, bool) or not isinstance(bound, (int, float)) or not math.isfinite(bound) or bound < 0): return err("pick_error_bound_m must be >= 0", 400)
+        if bound is None:
+            bound = _default_bound(run, layer, d.get("variant"), d.get("lod"))
+        extra = {"a_input": a, "b_input": b, "pick_source": "lod_unrefined", "pick_error_bound_m": bound, "a_pick": None, "b_pick": None}
+        warn = None
+        if refine and layer != "trajectory":
+            try:
+                a, b, extra = _refine_pair(run, rid, a, b, float(d.get("radius_m", pick.DEFAULT_RADIUS)))
+                if extra["pick_source"] == "lod_unrefined": extra["pick_error_bound_m"] = bound
+            except pick.Building as e: warn = "refine: scene still building (" + e.state.get("msg", "") + ")"
+            except pick.PickError as e: warn = f"refine: {e}"
+        m = store.add_measurement(rid, a, b, label, layer, extra)
+        if warn: m["refine_error"] = warn; store.patch_measurement(rid, m["id"], {"refine_error": warn})
+        return jsonify(m), 201
 
     @app.delete("/api/runs/<rid>/measurements/<mid>")
     def api_meas_del(rid, mid):
@@ -358,7 +418,15 @@ def create_app(cfg: Config) -> Flask:
 
     @app.patch("/api/runs/<rid>/measurements/<mid>")
     def api_meas_patch(rid, mid):
-        get_run(rid); d = body(); patch = {}
+        run = get_run(rid); d = body(); patch = {}
+        if d.get("refine"):
+            cur = next((m for m in store.measurements(rid) if m["id"] == mid), None)
+            if cur is None: return err("unknown measurement", 404)
+            try:
+                a, b, extra = _refine_pair(run, rid, cur.get("a_input") or cur["a"], cur.get("b_input") or cur["b"], float(d.get("radius_m", pick.DEFAULT_RADIUS)))
+                patch.update(extra); patch.update(a=a, b=b, refine_error=None)
+            except pick.Building as e: return jsonify(e.state), 202
+            except pick.PickError as e: return err(str(e), e.status)
         if "label" in d:
             if not isinstance(d["label"], str) or len(d["label"]) > 200: return err("label must be a string <= 200 chars", 400)
             patch["label"] = d["label"]
@@ -371,6 +439,44 @@ def create_app(cfg: Config) -> Flask:
             patch["reference_source"] = d["reference_source"]
         m = store.patch_measurement(rid, mid, patch) if valid_id(mid) else None
         return jsonify(m) if m else err("unknown measurement", 404)
+
+    # ------------------------------------------------------------------ exact picking (original geometry)
+    def pick_call(fn, rid, *a, **kw):
+        run = get_run(rid)
+        try:
+            return jsonify(fn(scenes, rid, run.dir, *a, **kw))
+        except pick.Building as b:
+            resp = jsonify(b.state); resp.status_code = 202; resp.headers["Retry-After"] = "1"; return resp
+        except pick.PickError as e:
+            return err(str(e), e.status)
+
+    @app.post("/api/runs/<rid>/pick/refine")
+    def api_pick_refine(rid):
+        d = body()
+        return pick_call(pick.refine, rid, d.get("points"), d.get("radius_m", pick.DEFAULT_RADIUS), d.get("source", "auto"))
+
+    @app.post("/api/runs/<rid>/pick/ray")
+    def api_pick_ray(rid):
+        d = body()
+        return pick_call(pick.ray, rid, d.get("origin"), d.get("dir"), d.get("source", "mesh"))
+
+    @app.get("/api/runs/<rid>/pick/status")
+    def api_pick_status(rid):
+        get_run(rid); return jsonify({"scenes": [x for x in scenes.stats() if x["run"] == rid]})
+
+    # ------------------------------------------------------------------ absolute accuracy (thin wrapper, agent C's module)
+    @app.get("/api/runs/<rid>/accuracy")
+    def api_accuracy(rid):
+        run = get_run(rid)
+        try:
+            from . import absacc
+            fn = absacc.evaluate_run
+        except (ImportError, AttributeError):
+            return err("absolute-accuracy evaluation (p15.absacc.evaluate_run) is not available in this build", 501)
+        try:
+            return jsonify(fn(run.dir))
+        except Exception as e:
+            return err(f"{type(e).__name__}: {e}", 500)
 
     # ------------------------------------------------------------------ export / files / delete
     @app.get("/api/runs/<rid>/export")
@@ -403,6 +509,7 @@ def create_app(cfg: Config) -> Flask:
         if app.jm and app.jm.run_active(rid): return err("run has an active job; cancel it first", 409)
         try: store.delete(rid)
         except PermissionError as e: return err(str(e), 403)
+        scenes.clear(rid)
         bus.close_run(rid); bus.publish_event("run", {"run_id": rid, "deleted": True})
         bus.info("server", f"run {rid} deleted")
         return jsonify({"ok": True})

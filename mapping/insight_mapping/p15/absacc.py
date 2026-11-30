@@ -7,6 +7,10 @@
     python -m insight_mapping.p15.absacc selfcheck --result-dir DIR [--work WORK_DIR] [--user-remark TEXT ...] [--out DIR]
     python -m insight_mapping.p15.absacc report --dataset ID [--reference REF] [--measurements M] [--result-dir DIR] [--work W] [--out DIR]
     python -m insight_mapping.p15.absacc budget [--target-pct 0.5]          (how many items are needed; used by the capture requirements)
+    python -m insight_mapping.p15.absacc retro-sheet <run_dir> [--out sheet_dir]            (P1.6: BLANK printable measurement sheet for an existing map)
+    python -m insight_mapping.p15.absacc retro-import <filled.csv|yaml> <run_dir> [--sheet DIR] [--out reference.yaml]   (P1.6: filled sheet -> reference.yaml)
+    python -m insight_mapping.p15.absacc marker-sheet [--paper A4|A3] [--ids 0,1,2,3] --out DIR                  (P1.6: printable ArUco marker pages for the simple plan)
+    python -m insight_mapping.p15.absacc evaluate-run <run_dir> [--reference REF] [--exclude-unrefined] [--json] [--out FILE]   (P1.6: measurements.json + reference.yaml)
 
 CORE RULE: self-consistency metrics are never reported as absolute accuracy; absolute statements need a grade A/B reference with 1σ.
 Without such a reference every absolute command prints NOT EVALUATED and exits 0 (a missing reference is a result, not an error).
@@ -25,6 +29,7 @@ from .abs_ref import (ReferenceSet, RefItem, load_reference, items_from_measurem
 from .abs_scale import evaluate_scale, required_items, LocalSurface, pick_sigma_point  # noqa: F401
 from .abs_board import BoardModel, opencv_aruco_info                          # noqa: F401
 from . import abs_depth, abs_selfcheck, abs_report, abs_fid, abs_board as ab
+from .abs_run import evaluate_run, NOT_EVALUATED_STATEMENT          # noqa: F401  (P1.6 public API)
 
 NOT_EVALUATED_TXT = "NOT EVALUATED – no independent reference (need grade A/B item with stated 1σ uncertainty)"
 
@@ -109,6 +114,21 @@ def run_fiducial_map(refs: ReferenceSet, work_dir, traj_csv, map_points, source=
     return out_items, details
 
 
+def expected_halfwidth(lengths_m, u_ref_m=0.002, pick_pt_m=0.012, confidence=0.95, target_pct=0.5) -> dict:
+    """PLANNING number (P1.6 simple plan): expected 95 % CI half-width of the scale estimate if baselines of these lengths are measured with
+    reference uncertainty ``u_ref_m`` and per-endpoint pick sigma ``pick_pt_m`` (same propagation as ``abs_scale.evaluate_scale``/``required_items``).
+    Not a map property: it contains no map data.  PASS against ±target_pct needs |true error| + half-width <= target."""
+    from scipy import stats
+    L = np.asarray(lengths_m, float)
+    ui = np.sqrt(u_ref_m ** 2 + 2 * pick_pt_m ** 2) / L
+    u = 1 / np.sqrt(np.sum(1 / ui ** 2))
+    n = len(L)
+    t = float(stats.t.ppf(0.5 + confidence / 2, n - 1)) if n > 1 else 1.96
+    hw = t * u * 100
+    return {"n": n, "halfwidth_pct": hw, "u_pct": u * 100, "can_certify_within_pct": target_pct, "max_true_error_certifiable_pct": max(0.0, target_pct - hw),
+            "level_if_>=2_directions": "EVALUATED" if n >= 3 else "INDICATIVE"}
+
+
 # ------------------------------------------------------------------------------------------------------------ CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="absacc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -130,9 +150,38 @@ def main(argv=None):
     p.add_argument("--map"); p.add_argument("--trajectory"); p.add_argument("--voxel", type=float, default=0.01); p.add_argument("--target-pct", type=float, default=0.5)
     p.add_argument("--user-remark", action="append", default=[]); p.add_argument("--out", required=True); p.add_argument("--source", default="ir", choices=["ir", "rgb"])
     p.add_argument("--no-sgbm", action="store_true"); p.add_argument("--format", default="md,json,html")
-    p = sub.add_parser("budget"); p.add_argument("--target-pct", type=float, default=0.5); p.add_argument("--u-ref-mm", type=float, default=2.0); p.add_argument("--pick-mm", type=float, default=12.0)
+    p = sub.add_parser("budget"); p.add_argument("--set", help="comma separated baseline lengths in m: expected CI half-width for exactly this set"); p.add_argument("--target-pct", type=float, default=0.5); p.add_argument("--u-ref-mm", type=float, default=2.0); p.add_argument("--pick-mm", type=float, default=12.0)
+    p = sub.add_parser("retro-sheet"); p.add_argument("run_dir"); p.add_argument("--out")
+    p = sub.add_parser("retro-import"); p.add_argument("filled"); p.add_argument("run_dir"); p.add_argument("--sheet"); p.add_argument("--out")
+    p.add_argument("--link-tol", type=float, default=0.15)
+    p = sub.add_parser("marker-sheet"); p.add_argument("--paper", default="A4", choices=["A4", "A3"]); p.add_argument("--ids", default="0,1,2,3"); p.add_argument("--out", required=True)
+    p = sub.add_parser("evaluate-run"); p.add_argument("run_dir"); p.add_argument("--reference"); p.add_argument("--exclude-unrefined", action="store_true")
+    p.add_argument("--target-pct", type=float, default=0.5); p.add_argument("--json", action="store_true"); p.add_argument("--out")
     a = ap.parse_args(argv)
 
+    if a.cmd == "retro-sheet":
+        from . import abs_sheet
+        m = abs_sheet.retro_sheet(a.run_dir, a.out)
+        print(f"sheet written: {m['out_dir']}  candidates: {m['counts']}  ({m['seconds']} s)")
+        print(abs_sheet.REF_STATUS)
+        return 0
+    if a.cmd == "retro-import":
+        from . import abs_sheet
+        r = abs_sheet.import_filled(a.filled, a.run_dir, a.sheet, a.out, a.link_tol)
+        print(_dump(r))
+        print(r["verdict"])
+        return 0 if r["n_usable"] else 1
+    if a.cmd == "marker-sheet":
+        from . import abs_sheet
+        r = abs_sheet.make_marker_sheets(a.out, a.paper, [int(x) for x in a.ids.split(",") if x != ""])
+        print(_dump(r))
+        return 0
+    if a.cmd == "evaluate-run":
+        r = evaluate_run(a.run_dir, a.reference, unrefined="exclude" if a.exclude_unrefined else "downweight", target_pct=a.target_pct)
+        if a.out:
+            Path(a.out).write_text(_dump(r))
+        print(_dump(r) if a.json else (r["grade_statement"] + "\n" + r["statement"]))
+        return 0
     if a.cmd == "template":
         t = template_text()
         if a.out:
@@ -145,6 +194,10 @@ def main(argv=None):
         r = check_report(rs)
         print(_dump(r) if a.json else r["verdict"] + "\n" + _dump(r))
         return 0 if r["ok_for_absolute"] else 1
+    if a.cmd == "budget" and a.set:
+        r = expected_halfwidth([float(x) for x in a.set.split(",")], a.u_ref_mm / 1e3, a.pick_mm / 1e3, target_pct=a.target_pct)
+        print(_dump(r))
+        return 0
     if a.cmd == "budget":
         rows = required_items(a.target_pct / 100, 0.95, u_ref_m=a.u_ref_mm / 1e3, sigma_pt_m=a.pick_mm / 1e3)
         print(_dump(rows))

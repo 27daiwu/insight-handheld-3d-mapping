@@ -21,7 +21,9 @@ export function layersPanel(viewer) {
   function renderVariants() {
     const mesh = S.layers?.layers?.find((l) => l.id === 'mesh'), vs = (mesh?.variants || [{ id: 'original' }]);
     if (!vs.some((v) => v.id === UI.layers.meshVariant)) UI.layers.meshVariant = vs[0].id;
-    setChildren(variantBox, selectRow(t('mesh.variant'), vs.map((v) => ({ v: v.id, l: `${t('variant.' + v.id) === 'variant.' + v.id ? v.id : t('variant.' + v.id)}${v.triangles ? ' · ' + fmtCount(v.triangles) : ''}` })), UI.layers.meshVariant, (v) => { setUI('layers', 'meshVariant', v); viewer.reloadLayer('mesh'); }, t('mesh.variant.tip')));
+    const have = new Set(vs.map((v) => v.id)), missing = ['clean', 'lod1', 'lod2'].filter((k) => !have.has(k));
+    setChildren(variantBox, selectRow(t('mesh.variant'), vs.map((v) => ({ v: v.id, l: `${t('variant.' + v.id) === 'variant.' + v.id ? v.id : t('variant.' + v.id)}${v.triangles ? ' · ' + fmtCount(v.triangles) : ''}` })), UI.layers.meshVariant, (v) => { setUI('layers', 'meshVariant', v); viewer.reloadLayer('mesh'); }, t('mesh.variant.tip')),
+      missing.length > 0 && h('div.hint.variants-missing', t('mesh.variant.missing', { list: missing.map((k) => t('variant.' + k)).join(' / ') })));
   }
 
   const colorSeg = segmented(['rgb', 'height', 'depth', 'normal', 'flat'].map((k) => ({ v: k, l: t('color.' + k), tip: t('color.' + k + '.tip') })), UI.view.color, (v) => V('color', v));
@@ -53,7 +55,7 @@ export function layersPanel(viewer) {
     setChildren(info, rowsI.length ? kv(rowsI) : null);
   };
   bus.on('viewer:load', updateInfo); bus.on('viewer:traj', updateInfo);
-  bus.on('select:run:done', () => { renderVariants(); updateInfo(); });
+  bus.on('select:run:done', () => { renderVariants(); updateInfo(); }); bus.on('run:updated', renderVariants);
   bus.on('view:sync', () => { rows.points.input.checked = UI.layers.points; rows.mesh.input.checked = UI.layers.mesh; rows.traj.input.checked = UI.layers.trajectory; zclip.input.checked = UI.view.zclip; zmax.input.value = UI.view.zmax * 100; zmax.out.textContent = Math.round(UI.view.zmax * 100) + '%'; zmin.input.value = UI.view.zmin * 100; zmin.out.textContent = Math.round(UI.view.zmin * 100) + '%'; wire.input.checked = UI.view.wire; bbox.input.checked = UI.view.bbox; light.input.checked = UI.view.light; colorSeg.set(UI.view.color); });
   renderVariants();
   return root;

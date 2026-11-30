@@ -4,6 +4,8 @@ import { h, fmtLen, fmtCount, fmtBytes, saveBlob, toast, setChildren } from './d
 import { t } from './i18n.js';
 import { bus, UI, S, setUI } from './state.js';
 import { icon } from './icons.js';
+import { pickInfo } from './widgets/pickbadge.js';
+import { fusionChip } from './widgets/fusion.js';
 
 export class ViewportUI {
   constructor(viewer, input, root) {
@@ -13,27 +15,36 @@ export class ViewportUI {
     this.toolbar = h('div.vp-toolbar', { role: 'toolbar' },
       btn('fit', 'vp.fit', () => viewer.fit()), h('span.sep'),
       btn('top', 'vp.top', () => viewer.preset('top')), btn('front', 'vp.front', () => viewer.preset('front')), btn('side', 'vp.side', () => viewer.preset('side')), btn('iso', 'vp.iso', () => viewer.preset('iso')),
-      h('span.sep'), this.measBtn, btn('camera', 'vp.shot', () => this.shot()), btn('help', 'vp.help', () => bus.emit('help:toggle')));
+      h('span.sep'), this.measBtn, btn('camera', 'vp.shot', () => this.shot()));
     this.readout = h('div.vp-readout.mono', { 'aria-live': 'off' }); this.stats = h('div.vp-stats.mono');
     this.loadBox = h('div.vp-loading', { hidden: true }); this.empty = h('div.vp-empty');
-    this.hint = h('div.vp-hint', { hidden: true });
+    this.hint = h('div.vp-hint', { hidden: true }); this.runBadge = h('div.vp-runbadge', { hidden: true });
     this.ring = h('div.vp-ring', { hidden: true }); this.labelLayer = h('div.vp-labels');
     this.buildClip(); this.buildScrub();
     viewer.vp.append(this.labelLayer, this.ring); // canvas-relative coordinates: attach to the viewport, not to the inset HUD
-    root.append(this.toolbar, this.readout, this.stats, this.loadBox, this.empty, this.hint, this.clip, this.scrub);
+    root.append(this.toolbar, this.runBadge, this.readout, this.stats, this.loadBox, this.empty, this.hint, this.clip, this.scrub);
     viewer.onFrame.push(() => this.frame());
     bus.on('hover', (hv) => this.onHover(hv)); bus.on('viewer:load', (e) => this.onLoad(e)); bus.on('viewer:stats', (s) => this.onStats(s));
     bus.on('viewer:traj', (tr) => this.onTraj(tr)); bus.on('mode', (m) => { this.measBtn.classList.toggle('on', m === 'measure'); this.updateHint(); });
     bus.on('measure:pending', () => this.updateHint()); bus.on('measure:preview', (p) => { this.preview = p; viewer.dirty = true; });
-    bus.on('traj:hover', (i) => this.onTrajHover(i)); bus.on('viewer:lost', (l) => this.showEmpty(l ? t('vp.lost') : null));
+    bus.on('traj:hover', (i) => this.onTrajHover(i)); for (const e of ['runs', 'select:run:done']) bus.on(e, () => this.syncRunBadge()); bus.on('jobs', () => this.syncWait()); bus.on('viewer:lost', (l) => this.showEmpty(l ? t('vp.lost') : null));
     this.setEmpty(!viewer.ok ? 'err' : 'none', viewer.error);
   }
 
   setEmpty(kind, msg) {
     if (kind === 'none') { this.empty.hidden = true; return; }
-    this.empty.hidden = false; this.empty.className = 'vp-empty ' + kind;
-    const title = { empty: t('vp.empty.title'), err: t('vp.err.title'), load: t('vp.loading') }[kind];
+    this.empty.hidden = false; this.empty.className = 'vp-empty ' + kind; this.isWait = kind === 'wait'; if (kind === 'wait' || kind === 'empty') { this.loads = {}; this.loadBox.hidden = true; }
+    const title = { empty: t('vp.empty.title'), err: t('vp.err.title'), load: t('vp.loading'), wait: t('vp.wait') }[kind];
     setChildren(this.empty, h('div.big', title), h('div.sub', msg || (kind === 'empty' ? t('vp.empty.sub') : '')));
+  }
+  /** progress text of the building run while the viewport waits for `viewable` */
+  syncWait() {
+    if (!this.isWait) return; const j = S.jobs.find((x) => x.run_id === S.runId && x.kind !== 'post'); const sub = this.empty.querySelector('.sub'); if (!j || !sub) return;
+    sub.textContent = j.state === 'queued' ? t('vp.wait.queued') : `${j.stage || ''} · ${Math.round((j.progress || 0) * 100)}% — ${t('vp.wait.sub')}`;
+  }
+  syncRunBadge() {
+    const r = S.run ? { ...(S.runs.find((x) => x.run_id === S.runId) || {}), ...S.run } : null, c = r && fusionChip(r, { long: true });
+    setChildren(this.runBadge, c); this.runBadge.hidden = !c;
   }
   showEmpty(msg) { this.setEmpty(msg ? 'err' : 'none', msg); }
 
@@ -124,11 +135,12 @@ export class ViewportUI {
       el.style.display = tmp[2] ? '' : 'none'; el.style.transform = `translate(${tmp[0].toFixed(1)}px,${tmp[1].toFixed(1)}px) translate(-50%,-130%)`;
       el.classList.toggle('sel', m.id === v.meas.sel); el.classList.toggle('prev', !!m.prev);
       const d = m.distance_m ?? Math.hypot(m.a[0] - m.b[0], m.a[1] - m.b[1], m.a[2] - m.b[2]);
-      const txt = (m.label ? m.label + ': ' : '') + fmtLen(d);
-      if (el._t !== txt + (m.id === v.meas.sel)) {
-        el._t = txt + (m.id === v.meas.sel);
+      const pi = m.prev ? null : pickInfo(m), txt = (m.label ? m.label + ': ' : '') + (m.pending ? '…' : fmtLen(d)), key = txt + (m.id === v.meas.sel) + (pi ? pi.text : '') + d.toFixed(5);
+      el.classList.toggle('approx', !!pi && pi.kind === 'warn'); el.classList.toggle('pend', !!pi && !!pi.spin);
+      if (el._t !== key) {
+        el._t = key;
         const dx = m.b[0] - m.a[0], dy = m.b[1] - m.a[1], dz = m.b[2] - m.a[2];
-        setChildren(el, h('b', txt), (m.id === v.meas.sel || m.prev) && h('small', `Δx ${dx.toFixed(3)} Δy ${dy.toFixed(3)} Δz ${dz.toFixed(3)}`));
+        setChildren(el, h('b', txt), pi && h('small.pk.' + pi.kind, (pi.spin ? '⟳ ' : '') + pi.text), (m.id === v.meas.sel || m.prev) && h('small', `Δx ${dx.toFixed(4)} Δy ${dy.toFixed(4)} Δz ${dz.toFixed(4)}`));
       }
     }
     for (const [id, el] of this.labels) if (!seen.has(id)) { el.remove(); this.labels.delete(id); }

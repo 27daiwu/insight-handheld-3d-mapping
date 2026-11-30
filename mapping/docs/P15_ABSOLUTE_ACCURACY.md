@@ -1,7 +1,9 @@
 # P1.5 绝对精度评估（absolute accuracy）— 维护文档
 
-模块：`insight_mapping/p15/absacc.py`（CLI 与入口）、`abs_ref.py`（参考文件与校验）、`abs_scale.py`（尺度）、`abs_board.py`（标靶检测、PnP、不确定度蒙特卡洛、合成渲染）、`abs_depth.py`（深度评估、理论曲线）、`abs_fid.py`（由标靶得到地图尺度）、`abs_selfcheck.py`（自洽指标）、`abs_report.py`（报告）。
-参考文件模板：`config/p15_reference_template.yaml`。下一轮采集要求：[P15_NEXT_CAPTURE_REQUIREMENTS.md](P15_NEXT_CAPTURE_REQUIREMENTS.md)。
+模块：`insight_mapping/p15/absacc.py`（CLI 与入口）、`abs_ref.py`（参考文件与校验）、`abs_scale.py`（尺度）、`abs_board.py`（标靶检测、PnP、不确定度蒙特卡洛、合成渲染）、`abs_depth.py`（深度评估、理论曲线）、`abs_fid.py`（由标靶得到地图尺度）、`abs_selfcheck.py`（自洽指标）、`abs_report.py`（报告）；P1.6 新增 `abs_sheet.py`（回溯测量表 `retro-sheet` / 导入 `retro-import` / 打印标记页 `marker-sheet`）、`abs_sheetviz.py`（表中的带编号图）、`abs_run.py`（`evaluate_run`，控制台用）。
+参考文件模板：`config/p15_reference_template.yaml`（完整）、`config/p16_reference_simple.yaml` + `config/p16_record_form.csv`（简易）。采集要求按两档拆分：[索引 P15_NEXT_CAPTURE_REQUIREMENTS.md](P15_NEXT_CAPTURE_REQUIREMENTS.md) → [简易方案 P16_CAPTURE_SIMPLE.md](P16_CAPTURE_SIMPLE.md)（卷尺 + 激光 + 打印标记页，≤ 30 分钟）与 [完整计量方案 P16_CAPTURE_FULL.md](P16_CAPTURE_FULL.md)。
+
+**现状：没有任何真实参考；三组真机数据的绝对精度全部是 NOT EVALUATED，等待下一轮真机采集（或对仍保持原样的场景做回溯实测，第 10 节）。本文件和工具里出现的所有数字都是规则、预算或合成验证，不是真机精度。**
 运行环境：CPU，numpy 1.21，OpenCV 4.5.4（只有旧版 aruco API，`abs_board` 同时兼容 ≥ 4.7）。
 
 ---
@@ -29,6 +31,7 @@
 4. 仪器或备注写成估计（`about 3 m`、`约`、`大概`、`~3`、`左右`、`estimate`、`标称`、`standard door` 等）：强制降为 D。写了 A/B 但没有仪器名也降为 D。
 5. 太粗：A 要求 u ≤ 0.3 %·值（或 ≤ 2 mm），否则降为 B；仪器名不是可溯源类型（激光、钢卷尺、全站仪、动捕、测量靶点、标靶板等）也降为 B；B 要求 u ≤ 1 %·值，否则降为 C（不可用）。
 6. 降级和拒收的原因保留在 `problems`，报告里原样列出。
+7. （P1.6 增加，只加严）条目里 `scene_unchanged` 为 否/false（场景在采集后变动过）：强制 D 级。回溯导入还要求该栏明确为“是”，否则拒收。
 
 ---
 
@@ -61,6 +64,8 @@ YAML 或 JSON，字段见 `config/p15_reference_template.yaml`（含逐字段注
 "<仪器>; ±<数值> <mm|cm|m>; grade=<A|B>"       例：laser Bosch GLM50; ±2 mm; grade=A
 ```
 也可以是对象 `{instrument, u_mm | u_m | u_rel, grade}`。`null`、`estimate`、没有不确定度、没有等级的条目都被当作 D 并拒收（报告里列出原因）。条目可以与参考文件的条目合并：`absacc scale --reference ref.yaml --measurements measurements.json --map map.ply`。
+
+P1.6 起控制台测量还带 `pick_source`（`original_mesh` / `original_points` / `lod_unrefined`）、`pick_error_bound_m`（LOD 近似点选的误差界）、`a_input`/`b_input`（原始点击）；`evaluate_run`（第 11 节）据此给点选加权。参考条目通过 `measurement_id` 或与条目 id 相同的测量标签（label）关联到控制台测量。
 
 ---
 
@@ -96,6 +101,14 @@ YAML 或 JSON，字段见 `config/p15_reference_template.yaml`（含逐字段注
 ### 4.4 由标靶得到地图尺度（`abs_fid.fiducial_map_scale`）
 
 标靶的打印尺寸是真值。它在地图里的尺寸这样得到：取检测到的角点像素，用标定内参和建图所用的轨迹位姿得到射线，与**地图自身**在标靶处的平面（地图点的稳健平面拟合）求交，得到角点的地图坐标，再计算边长。PnP 只用于定位，不参与量测。结果表示成 `scale_bar` 条目（水平边、垂直边各一条），端点和自带的地图侧不确定度（帧间散布 ⊕ 平面位置不确定度）由 `params.sigma_d_m` 传给 `evaluate_scale`。一块标靶只代表一个位置，所以单独使用时最多是 INDICATIVE。
+
+---
+
+### 4.5 地图点选噪声的实测估计（单一来源，采集文档引用此处）
+
+P1.4 三张真实地图（10 mm 体素）上，用工具的选取模型估计：局部表面噪声 σ_surf 中位 1.3–7.0 mm（p90 4–16 mm）；与体素量化（10 mm/√12）和点击误差（一个体素）合成后，**单端点选取 σ ≈ 10–13 mm（p90 约 18 mm）**，两个端点的长度不确定度约 17 mm。这是模型估计，不是实测的点选重复性；`absacc budget --pick-mm` 的默认值 12 mm 来自这里。P1.6 的精确点选（`pick_source=original_mesh`）去掉了 LOD 显示误差，但点击误差与表面噪声仍在，所以这个数不变。
+
+规划辅助：`absacc budget [--target-pct] [--u-ref-mm] [--pick-mm]` 给出达到目标所需的条数；`absacc budget --set 4,3,2.5,...` 给出**这一组基线长度**的期望 95 % CI 半宽（规划数，不含任何地图数据）。
 
 ---
 
@@ -159,7 +172,11 @@ python -m insight_mapping.p15.absacc scale --reference REF.yaml [--measurements 
 python -m insight_mapping.p15.absacc depth --reference REF.yaml --work WORK [--item ID] [--source ir|rgb] [--stride N] [--max-frames N] [--out DIR]
 python -m insight_mapping.p15.absacc selfcheck --result-dir DIR [--work WORK] [--user-remark TEXT ...] [--compute-quality] [--out DIR]
 python -m insight_mapping.p15.absacc report --dataset ID [--reference REF] [--measurements M.json] [--result-dir DIR] [--work WORK] [--map map.ply] [--trajectory traj.csv] [--user-remark TEXT ...] --out DIR [--format md,json,html]
-python -m insight_mapping.p15.absacc budget [--target-pct 0.5] [--u-ref-mm 2] [--pick-mm 12]
+python -m insight_mapping.p15.absacc budget [--target-pct 0.5] [--u-ref-mm 2] [--pick-mm 12] [--set 4,3,2.5,...]
+python -m insight_mapping.p15.absacc retro-sheet <run_dir> [--out sheet_dir]                    # 空白回溯测量表（第 10 节）
+python -m insight_mapping.p15.absacc retro-import <filled.csv|yaml> <run_dir> [--sheet DIR] [--out reference.yaml] [--link-tol 0.15]
+python -m insight_mapping.p15.absacc evaluate-run <run_dir> [--reference REF] [--exclude-unrefined] [--target-pct 0.5] [--json] [--out FILE]   # 第 11 节
+python -m insight_mapping.p15.absacc marker-sheet [--paper A4|A3] [--ids 0,1,2,3] --out DIR   # 可打印的 ArUco 标记页（简易方案）
 ```
 
 `WORK` 是 P1.4/P1.5 的缓存目录（含 `extracted/`），在仓库根的 `mapping/` 下以 `PYTHONPATH=$PWD` 运行。缺少参考不是错误：绝对类命令打印 NOT EVALUATED，退出码 0；`check-reference` 在没有可用于绝对评估的条目时退出码为 1。
@@ -177,3 +194,42 @@ python -m insight_mapping.p15.absacc budget [--target-pct 0.5] [--u-ref-mm 2] [-
 - 轨迹长度条目比较的是位移，不是路径长度；`closed_loop_known_return` 对尺度没有信息。
 - `measurements.json` 的 `reference_source` 约定需要控制台和采集端遵守，否则条目被当作 D 拒收。
 - 测试在 `tests/test_p15_absacc.py`（本地，不提交）：合成标靶渲染、尺度/偏差恢复与置信区间覆盖率、参考校验的拒收、整体缩放 0.97 的对照实验（自洽指标看不见，参考检查能看见）、报告措辞规则。
+- P1.6：回溯候选来自地图自己的平面/边缘拟合，端点不是“被人看见的物理点”；候选的 `sigma_d_m` 是按平面起伏估计的，不是实测。表里每个候选共享的平面（同一对墙、同一地面）不是统计独立的，所以工具每对墙只保留一个候选；不同的墙对仍可能共享系统性（比如整体尺度），这正是要测的量。
+- P1.6：真实三个 run 上能找到的候选很有限（见第 10 节）：wall_test 只有一面白墙，没有可量的候选；scale_test 没有成对墙面，只有货架/桌面与高度；room_loop 有成对墙面和地面—天花板高度。候选的存在不等于参考的存在。
+
+---
+
+## 10. 回溯参照已有会话（retro-referencing）
+
+**前提：场景自采集以来没有变动。** 变了就不能量；估计值不算。没有真实读数之前，一切都是 NOT EVALUATED。
+
+流程：
+
+1. `absacc retro-sheet <run_dir> --out <sheet_dir>`：从 `map.ply`（原始点云，不改）里找可量的候选：地面—天花板高度、桌面/台面高度、成对墙面的垂直距离（平面拟合，两面墙互相朝向、不隔墙）、墙角到墙角（平面交线，若有）、桌面/架板的长短边（最小外接矩形）、规则地砖的格线间距（若检测到周期纹理）。输出 `measurement_sheet.html`（可打印，内嵌带编号的俯视/斜视/侧视图和逐项详图）、`measurement_sheet.csv`、`candidates.json`、`README_NOT_EVALUATED.txt`、`img/`。**表里没有地图长度（HTML/CSV/JSON 都不含）**，所有“实测值/不确定度/仪器/日期/测量人”都是空白；每个候选的 A/B 坐标是 VIO 世界系（z 向上，米）里的位置提示，供在控制台找点。`candidates.json` 里的 `sigma_d_m` 是按平面起伏估计的地图侧不确定度，供导入使用，不是实测。
+2. 用激光/钢卷尺量真实世界，填 `measured_value`（`unit` 指定单位，默认 mm）、**`u_1sigma_mm`（永远是毫米）**、`instrument`、`measured_date`、`measurer`、`scene_unchanged`（必须明确填“是”），可选 `reading_1..3`、`console_measurement_id`。
+3. `absacc retro-import <filled.csv|yaml> <run_dir>`：按 `abs_ref.validate_item` 的规则校验（估计字样、缺 u、过粗、场景变动 → D/C 拒收；u < 0.5 mm 视为单位写错而拒收；仪器不可溯源 → B），写 `run_dir/reference.yaml`（拒收的条目也保留，带原因）。关联控制台测量：①`console_measurement_id`；②测量标签 == 条目 id；③端点邻近（候选 A/B 与测量两端点都在 15 cm 内，不分顺序）。`table_edge` 候选必须关联到控制台里用户自己点的点（边缘由人确认）；平面/高度类未关联时使用工具的候选端点（`endpoint_source=tool_candidate`，`sigma_d_m` 取平面估计，仍按同一套尺度规则评估）。
+4. `absacc evaluate-run <run_dir>`：出结论（第 11 节）。
+
+限制：控制台测量必须是 P1.6 之后在原始几何上点的（带 `pick_source`）；旧测量没有 `pick_source`，按 LOD 未知误差处理（被降权/排除）。回溯只能给 INDICATIVE/EVALUATED 的尺度结论，不能给深度精度。
+
+---
+
+## 11. `evaluate_run`（控制台 `GET /api/runs/<run>/accuracy` 的后端）
+
+`absacc.evaluate_run(run_dir, references=None, *, unrefined="downweight"|"exclude", unknown_bound_m=0.03, unrefined_max_bound_m=0.05, target_pct=0.5, voxel=None, use_map=True) -> dict`。读 `run_dir/measurements.json` 和 `run_dir/reference.yaml`（或传入的路径/字典/条目列表），**评估规则不变**（`abs_scale.evaluate_scale`），只做：
+
+| 点选来源 `pick_source` | 处理 |
+|---|---|
+| `original_mesh` / `original_points` | 全权重，选取噪声 = 体素/√12 ⊕ 局部表面噪声 ⊕ 点击 |
+| `lod_unrefined` | 标记 `lod_unrefined`；`pick_error_bound_m` 按每个端点以 1σ 并入选取不确定度（降权）；误差界 > `unrefined_max_bound_m` 或 `unrefined="exclude"` → 排除并列出原因 |
+| 缺失（旧测量） | 标记 `pick_source_unknown`，按 `unknown_bound_m` 处理（同 LOD） |
+
+加严：EVALUATED 需要 ≥ 3 个信息量足够且**不依赖 LOD 点选**的条目，否则降为 INDICATIVE（`downgrade_note`）。
+
+返回：`level`（NOT_EVALUATED / INDICATIVE / EVALUATED）、`grade_statement`、`statement`、`aggregate`/`verdict_vs_target`（EVALUATED 时）、`items`（逐条残差 mm/%、z、`pick_source`、`flags`、`weight_share`、`weight_class`）、`excluded`、`reference`（`check_report`，含拒收原因）、`n_used`、`n_flagged_lod`、`missing`（NOT_EVALUATED 时缺什么）。没有可用 A/B 长度参考 → `NOT EVALUATED – no independent reference`，不含任何精度数字。深度精度不在此函数内（`absacc depth`）。自洽指标不混入这里。
+
+---
+
+## 12. 打印标记页（`marker-sheet`）
+
+简易方案用的 A4/A3 页：`DICT_4X4_50` 的 ArUco 标记（黑色外框名义 A4 120 mm / A3 200 mm，白边 ≥ 25 %）、一个**黑色十字靶心**（测量端点）、100 mm 校验黑杠、实测边长填写行。300 dpi PNG + 多页 PDF。名义尺寸**不是参考**：必须用钢尺量打印后的黑色外框（4 边 × 2 次）作为 `size_m`（`fiducial_board` 条目，`size_u_m` 约 0.5 mm）。

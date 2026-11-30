@@ -99,3 +99,8 @@ scripts/p15_console.sh [--port 8765] [--sessions-root ~/motion_datasets/mapping/
 | Absolute scale / depth accuracy tooling (evidence grades; self-consistency is never reported as accuracy) | `p15/absacc.py abs_*.py`, `config/p15_reference_template.yaml` | `docs/P15_ABSOLUTE_ACCURACY.md`, `docs/P15_NEXT_CAPTURE_REQUIREMENTS.md` |
 
 Absolute accuracy of the existing sessions is **not evaluated** (no independent reference was recorded); see the next-capture requirements.
+
+## P1.6 — product experience and absolute-accuracy preparation
+- Console: three modes (快速 / 标准 / 精细), model shown as soon as the core phase is done, post-processing as an independent job, honest `fusion_path` (requested vs actual voxel, path, measured GPU peak; the voxel is never silently coarsened), exact picking on the original geometry (`/pick/refine`, `/pick/ray`) — see `docs/P15_CONSOLE.md`.
+- Visual-quality tooling (`insight_mapping/p16/`: surface noise, edge completeness, texture sharpness, small-scale UV patches; outputs are additional files with a sha256 manifest) — see `docs/P16_VISUAL_QUALITY.md`.
+- Absolute accuracy: `absacc retro-sheet / retro-import / evaluate-run / marker-sheet`; capture plans split into `docs/P16_CAPTURE_SIMPLE.md` (tape + laser) and `docs/P16_CAPTURE_FULL.md` (full metrology), index in `docs/P15_NEXT_CAPTURE_REQUIREMENTS.md`. Absolute accuracy of the existing sessions remains **NOT EVALUATED** until real references exist.

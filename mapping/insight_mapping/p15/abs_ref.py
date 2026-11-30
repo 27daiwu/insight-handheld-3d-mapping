@@ -122,6 +122,11 @@ def validate_item(it: RefItem) -> RefItem:
     if not str(it.instrument or "").strip() and g in ABSOLUTE_GRADES:
         P.append("no instrument stated -> cannot be grade A/B")
         g = "D"
+    # P1.6 (stricter, nothing weakened): the operator states the scene was changed after the capture -> not a valid reference
+    sc = it.params.get("scene_unchanged")
+    if sc is not None and str(sc).strip().lower() in ("false", "no", "n", "0", "否", "已变", "changed"):
+        P.append("operator states the scene changed after the capture -> forced to grade D")
+        g = "D"
     # value
     needs_value = it.type != "fiducial_board"
     v = _num(it.value)
@@ -180,7 +185,8 @@ def _item_from_dict(d: dict, i: int) -> RefItem:
         u = src["u_rel"] * float(val)
     params = dict(d.get("params") or {})
     for k in ("a", "b", "a_map", "b_map", "measurement_id", "stamp_ns", "t0_ns", "t1_ns", "frame_index", "dictionary", "marker_id",
-              "size_m", "size_u_m", "pattern", "square_m", "sensor_offset_m", "sensor_offset_u_m", "aim_deg_u", "roi", "polygon_world"):
+              "size_m", "size_u_m", "pattern", "square_m", "sensor_offset_m", "sensor_offset_u_m", "aim_deg_u", "roi", "polygon_world",
+              "scene_unchanged", "console_label", "sigma_d_m", "endpoint_source", "link_mode", "retro"):
         if k in d and k not in params:
             params[k] = d[k]
     return RefItem(id=str(d.get("id", f"item{i}")), type=str(d.get("type", "distance_points")), value=_num(val), u=_num(u),

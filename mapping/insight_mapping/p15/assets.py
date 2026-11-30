@@ -296,9 +296,19 @@ def trajectory_cached(cache_dir: Path, csv_path: Path) -> Path:
     return out
 
 
+BOUNDS_HOOK = None        # set by the server: callable(run_dir, cache_dir) that computes missing LOD error bounds in the background
+
+
 def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
-    """GET /api/runs/<run>/layers payload."""
+    """GET /api/runs/<run>/layers payload.  Variants carry `display_error_bound_m` (distance a click on the display LOD can be from the ORIGINAL
+    geometry; points: scalar per lodN variant; mesh: {lod: metres}); null while not yet computed (computed lazily and cached in viewer_cache)."""
     layers, bbox = [], None
+    try:
+        from . import pick
+        bnd = pick.bounds_for(run_dir, cache_dir)
+        if bnd["missing"] and BOUNDS_HOOK is not None: BOUNDS_HOOK(run_dir, cache_dir)
+    except Exception:
+        bnd = {"points": {}, "mesh": {}, "missing": False}
     pf = points_file(run_dir)
     if pf:
         c = plyio.counts(pf); bbox = bbox_cached(cache_dir, pf)
@@ -306,7 +316,8 @@ def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
         vs = [{"id": "original", "points": n, "bytes": pf.stat().st_size, "note": "map.ply (exact)"}]
         for lod, cap in POINT_LOD.items():
             vs.append({"id": f"lod{lod}", "points": min(n, cap), "lod_of": "original", "bytes": None,
-                       "note": "display LOD (random uniform subsample)" if n > cap else "all points"})
+                       "note": "display LOD (random uniform subsample)" if n > cap else "all points", "display_error_bound_m": bnd["points"].get(lod)})
+        vs[0]["display_error_bound_m"] = 0.0
         layers.append({"id": "points", "variants": vs, "default_lod": 0})
     mv = mesh_variants(run_dir)
     if mv:
@@ -317,6 +328,7 @@ def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
             if vid == "original": d["note"] = "mesh.ply (exact, never modified)"
             elif vid == "clean": d["note"] = "post-processed (mesh_clean.ply)"; d["lod_of"] = "original"
             else: d["lod_of"] = "clean" if "clean" in mv else "original"; d["note"] = f"{p.name}"
+            d["display_error_bound_m"] = {str(k): v for k, v in (bnd["mesh"].get(vid) or {}).items()}
             vs.append(d)
         base = c0 = plyio.counts(mv[next(iter(mv))])["faces"]
         layers.append({"id": "mesh", "variants": vs, "default_variant": "clean" if "clean" in mv else "original", "default_lod": 0,
@@ -352,5 +364,11 @@ def build_all(run_dir: Path, cache_dir: Path, log=print, progress=_noop, with_me
         log(f"assets: {name}: {out.stat().st_size / 2 ** 20:.1f} MiB in {time.time() - t0:.1f}s")
     if (run_dir / "trajectory.csv").exists():
         trajectory_cached(cache_dir, run_dir / "trajectory.csv")
+    try:
+        from . import pick
+        st = pick.SceneStore(max_scenes=1)
+        pick.compute_bounds(st, run_dir.name, run_dir, cache_dir, log=log)
+    except Exception as e:
+        log(f"assets: lod error bounds skipped ({type(e).__name__}: {e})")
     progress(1.0, "assets ready")
     return res

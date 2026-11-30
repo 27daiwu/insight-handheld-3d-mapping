@@ -21,7 +21,8 @@ const enc = encodeURIComponent;
 export const api = {
   datasets: () => get('/api/datasets'),
   dataset: (id) => get(`/api/datasets/${enc(id)}`),
-  schema: () => get('/api/params/schema'),
+  /** -> {params:[...], modes:[...], default_mode}; tolerates the legacy plain-list schema. */
+  schema: () => get('/api/params/schema').then((s) => (Array.isArray(s) ? { params: s, modes: [], default_mode: 'standard' } : { params: s.params || [], modes: s.modes || [], default_mode: s.default_mode || 'standard' })),
   jobs: () => get('/api/jobs'),
   startJob: (dataset, params, tag) => req('POST', '/api/jobs', { dataset, params, ...(tag ? { tag } : {}) }),
   cancelJob: (id) => req('POST', `/api/jobs/${enc(id)}/cancel`),
@@ -35,6 +36,19 @@ export const api = {
   addMeasurement: (id, m) => req('POST', `/api/runs/${enc(id)}/measurements`, m),
   delMeasurement: (id, mid) => req('DELETE', `/api/runs/${enc(id)}/measurements/${enc(mid)}`),
   patchMeasurement: (id, mid, p) => req('PATCH', `/api/runs/${enc(id)}/measurements/${enc(mid)}`, p),
+  postprocess: (id, options) => req('POST', `/api/runs/${enc(id)}/postprocess`, { options: options || {} }),
+  accuracy: (id) => get(`/api/runs/${enc(id)}/accuracy`),
+  /** Exact snap on the ORIGINAL geometry. Polls while the server builds the raycasting scene (HTTP 202). */
+  async refine(id, points, { radius_m = 0.05, source = 'auto', signal, onBuilding } = {}) {
+    for (let i = 0; i < 400; i++) {
+      let r; try { r = await fetch(`/api/runs/${enc(id)}/pick/refine`, { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ points, radius_m, source }) }); }
+      catch (e) { if (e.name === 'AbortError') throw e; throw new ApiError('网络错误: ' + e.message, 0); }
+      if (r.status === 202) { let j = {}; try { j = await r.json(); } catch { /* */ } onBuilding?.(j); await sleep(Math.max(500, Math.min(4000, (j.retry_after_s || Number(r.headers.get('Retry-After')) || 1) * 1000)), signal); continue; }
+      if (!r.ok) { let m = r.statusText; try { m = (await r.json()).error || m; } catch { /* */ } throw new ApiError(m, r.status); }
+      return r.json();
+    }
+    throw new ApiError('精确吸附超时', 202);
+  },
   deleteRun: (id) => req('DELETE', `/api/runs/${enc(id)}`),
   exportUrl(id, { layer, variant, format, frame }) {
     const q = new URLSearchParams({ layer }); if (variant) q.set('variant', variant); if (format) q.set('format', format); if (frame) q.set('frame', frame);
