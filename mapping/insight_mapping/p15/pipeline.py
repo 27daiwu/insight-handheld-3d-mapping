@@ -17,9 +17,12 @@ Results are identical to `p14.mapit` for the same parameters (same calls, same c
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import inspect
 import json
+import os
+import re
 import resource
 import shutil
 import sys
@@ -28,6 +31,7 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
+from . import gpupeak
 from . import params as P
 
 EVENT = "@@EVENT "
@@ -62,20 +66,79 @@ class VoxelBudgetError(PipelineError):
 
 SUGGESTIONS = {
     "voxel_budget": "体素不会被静默放大。可：① 提高 gpu_budget_mib（≤12000）或释放其他进程占用的显存；② 把融合模式改为 blocks/auto（分块）；③ 选更大的体素（如 15–20 mm，或快速模式）。",
-    "gpu_oom": "显存不足：降低 gpu_budget_mib、使用 fusion_mode=blocks，或等待/结束其他占用 GPU 的进程后重试。",
+    "gpu_oom": "显存不足（体素未被改变）：自动模式下已按体素不变的原则重试分块融合、并缩小分块预算（见 fusion_path.attempts）仍失败；非自动模式不重试。可：① 结束其他占用 GPU 的进程后重试；② 降低 gpu_budget_mib 让分块更小；③ 选更大的体素（如 15–20 mm / 快速模式）。体素不会被静默放大。",
     "session_rejected": "该数据集未通过入库检查（SHA256/质量判定）：在数据集详情查看 quality_report，重新采集或修复后重试。",
     "interrupted": "服务器重启或任务被中断：重新提交（缓存保留，重跑会很快）。",
     "other": "查看下方最后几行日志与完整 job.log；若是参数问题请回到默认模式预设重试。",
 }
 
 
+OOM_PAT = re.compile(r"out of memory|cudaErrorMemoryAllocation|CUDA_ERROR_OUT_OF_MEMORY|failed to allocate|cudaMalloc\w* failed|bad_alloc|"
+                     r"Cannot allocate memory|insufficient (?:GPU|device) memory|MemoryError", re.I)
+ERR_PAT = re.compile(r"cuda error|cudaerror|CUDA_ERROR", re.I)
+
+
+def is_gpu_oom(e_or_text) -> bool:
+    """True for a CUDA / Open3D allocation failure (message or any chained cause); generic CUDA errors (illegal access, ...) are NOT OOM."""
+    if isinstance(e_or_text, BaseException):
+        seen, e, txt = set(), e_or_text, []
+        while e is not None and id(e) not in seen:
+            seen.add(id(e)); txt.append(f"{type(e).__name__}: {e}")
+            e = e.__cause__ or e.__context__
+        e_or_text = "\n".join(txt)
+    return bool(OOM_PAT.search(e_or_text or ""))
+
+
 def classify_error(msg: str) -> str:
-    import re
-    if re.search(r"out of memory|cuda error|cudaerror|CUDA_ERROR|bad_alloc|Cannot allocate memory|MemoryError", msg or "", re.I):
+    if OOM_PAT.search(msg or "") or ERR_PAT.search(msg or ""):
         return "gpu_oom"
     if "session rejected" in (msg or ""):
         return "session_rejected"
     return "other"
+
+
+class FaultInjector:
+    """Test hook ``INSIGHT_FUSION_FAULT=<kind>:<attempts>[;after=N]`` — raises a GPU OOM during the given fusion attempt(s) (1-based, comma list or
+    ``all``) after N real frame integrations (default 20): ``oom`` raises a fake ``CUDA error: out of memory``; ``oom_real`` provokes a genuine
+    CUDA allocation failure (a 128 GiB cudaMalloc, which allocates nothing) so the detection of the real Open3D message is exercised.
+    Never set in production; an empty/absent variable means no fault."""
+
+    def __init__(self, spec: str | None = None):
+        spec = os.environ.get("INSIGHT_FUSION_FAULT", "") if spec is None else spec
+        self.kind, self.attempts, self.after = None, set(), 20
+        spec = spec.strip()
+        if not spec:
+            return
+        main, _, opt = spec.partition(";")
+        kind, _, att = main.partition(":")
+        self.kind = kind.strip() or None
+        att = att.strip() or "1"
+        self.attempts = {"all"} if att == "all" else {int(x) for x in att.split(",") if x.strip().isdigit()}
+        m = re.search(r"after=(\d+)", opt)
+        if m: self.after = int(m.group(1))
+
+    def active(self, attempt: int) -> bool:
+        return self.kind in ("oom", "oom_real") and ("all" in self.attempts or attempt in self.attempts)
+
+    def arm(self, attempt: int, tsdf):
+        """Context-manager style: returns a restore() callable (no-op when inactive)."""
+        if not self.active(attempt):
+            return lambda: None
+        orig = tsdf.WeightedTSDF.integrate; n = [0]; kind, after = self.kind, self.after
+
+        def integ(self_, *a, **kw):
+            n[0] += 1
+            if n[0] > after:
+                if kind == "oom_real":
+                    import open3d.core as o3c
+                    o3c.Tensor.empty((1 << 37,), o3c.uint8, o3c.Device("CUDA:0"))      # genuine allocation failure, raises RuntimeError
+                raise RuntimeError("CUDA error: out of memory (INJECTED FAULT: INSIGHT_FUSION_FAULT)")
+            return orig(self_, *a, **kw)
+        tsdf.WeightedTSDF.integrate = integ
+
+        def restore():
+            tsdf.WeightedTSDF.integrate = orig
+        return restore
 
 
 def _json_default(o):
@@ -87,8 +150,9 @@ def _digest(raw: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "no-sha256sums"
 
 
-def auto_gpu_budget(reserve_mib=3500, cap_mib=10000, floor_mib=3000) -> int:
-    """As p14.mapit.auto_gpu_budget but capped at 10000 MiB (process peak ~ +2 GB => stays below the 12 GB rule)."""
+def auto_gpu_budget(reserve_mib=2000, cap_mib=10000, floor_mib=3000) -> int:
+    """Automatic ``gpu_budget_mib`` (P1.7: budget and prediction use the SAME unit = per-pid GPU peak incl. CUDA context + allocator pool, see
+    p15.gpupeak): free GPU memory minus a reserve for other users' growth, capped at 10000 MiB (the shared-GPU rule is 12 GB)."""
     from .monitor import gpu_free_mib
     free = gpu_free_mib()
     if free is None:
@@ -216,6 +280,8 @@ def _fusion_progress_hooks(tsdf, c):
 
     def prune(self, *a, **kw):
         stage_ev("fusion", "progress", 0.94, "extracting surface / mesh")
+        smp = getattr(c, "smp", None)
+        if smp is not None: smp.mark("integrate")
         return orig_prune(self, *a, **kw)
     tsdf.plan_allocation, tsdf.WeightedTSDF.integrate, tsdf.WeightedTSDF.prune = plan, integ, prune
 
@@ -235,45 +301,42 @@ def _call_flex(fn, *args, **kw):
     return fn(*args, **kw)
 
 
-def _p14_plan(c: Ctx, fcfg):
-    """p14 dry allocation pass (cached for the monolithic fuse_session call): blocks touched at the requested voxel."""
-    if getattr(c, "p14_plan", None) is not None:
-        return c.p14_plan
-    from ..p13 import fuse as p13fuse
-    from ..p14 import tsdf
+def _decision_counts(c: Ctx, fcfg, every=2) -> dict:
+    """Light-weight dry pass for the fusion-path decision (P1.7): unique voxel blocks of the whole scene + the largest number of blocks one frame
+    touches, from the range-gated raw depth of every ``every``-th frame (keys live in an Open3D HashSet: ~16 B/block, i.e. no big GPU allocation).
+    p14's ``plan_allocation`` (a weight grid that grows by rehashing, ~4.4 GiB peak for room_loop) is NOT used for the decision any more: it
+    measured as the true GPU peak of auto-mode block runs.  The union is scaled by 1.10 for the skipped frames (as p14's plan did; the monolithic model was fitted with that count)."""
     import numpy as np
+    import open3d as o3d
+    import open3d.core as o3c
+    from ..p13 import fuse as p13fuse
+    t0 = time.time()
     fc = p13fuse.FuseConfig(depth_min=fcfg.filt.depth_min, depth_max=fcfg.filt.depth_max, stride=1, max_rgb_dt_ms=fcfg.max_rgb_dt_ms, rgb_scale=fcfg.rgb_scale)
     fr = p13fuse.Frames(c.ex, c.tcsv, fc)
     sel = list(range(0, len(fr.items), fcfg.frame_stride))
     K = fr.cam_d.K_mat.astype(np.float64)
-    c.p14_plan = (tsdf.plan_allocation(c.ex, fr, sel, fcfg, K), len(sel))
-    c.fb_max = _frame_blocks_max(c, fr, sel, fcfg, K)
-    return c.p14_plan
-
-
-def _frame_blocks_max(c: Ctx, fr, sel, cfg, K, every=8) -> int:
-    """Largest number of voxel blocks one frame touches (sampled every 8th frame, +15 %): the integrate-temporaries term of the memory model
-    (p14's plan_allocation only reports the union)."""
-    import numpy as np
-    import open3d as o3d
-    import open3d.core as o3c
-    dev = o3c.Device(cfg.device)
-    v = o3d.t.geometry.VoxelBlockGrid(attr_names=("weight",), attr_dtypes=(o3c.float32,), attr_channels=((1),), voxel_size=cfg.voxel,
-                                      block_resolution=cfg.block_resolution, block_count=1000, device=dev)
-    intr = o3c.Tensor(K, o3c.float64); mult = float(cfg.trunc_max / cfg.voxel); best = 0
+    dev = o3c.Device(fcfg.device)
+    v = o3d.t.geometry.VoxelBlockGrid(attr_names=("weight",), attr_dtypes=(o3c.float32,), attr_channels=((1),), voxel_size=fcfg.voxel,
+                                      block_resolution=fcfg.block_resolution, block_count=1000, device=dev)
+    hs = o3c.HashSet(1 << 18, o3c.int32, (3,), dev)
+    intr = o3c.Tensor(K, o3c.float64); mult = float(fcfg.trunc_max / fcfg.voxel); fb = 0; fsum = 0; fn = 0
     for n in sel[::every]:
         k = fr.items[n][0]
         z = c.ex.read(fr.di["file"][k]).copy()
-        z[(z < cfg.filt.depth_min * 1000) | (z > cfg.filt.depth_max * 1000)] = 0
+        z[(z < fcfg.filt.depth_min * 1000) | (z > fcfg.filt.depth_max * 1000)] = 0
         if not z.any():
             continue
         T_dw = np.linalg.inv(fr.pose(fr.items[n][2]) @ fr.T_rd)
         cc = v.compute_unique_block_coordinates(o3d.t.geometry.Image(o3c.Tensor(z, device=dev)), intr, o3c.Tensor(T_dw, o3c.float64), 1000.0,
                                                 float(z.max()) / 1000 + 0.01, mult)
-        best = max(best, len(cc))
-    del v
-    o3c.cuda.release_cache()
-    return int(best * 1.15)
+        hs.insert(cc)
+        fb = max(fb, len(cc)); fsum += len(cc); fn += 1
+    n_blocks = int(hs.size())
+    del hs, v
+    _free_gpu()
+    return {"blocks": int(n_blocks * (1.10 if every > 1 else 1.0)), "frame_blocks_max": int(fb), "frame_blocks_mean": float(fsum / max(fn, 1)),
+            "frames": len(sel), "every": every,
+            "seconds": round(time.time() - t0, 2)}
 
 
 def _blocks_module():
@@ -284,24 +347,30 @@ def _blocks_module():
         return None
 
 
-def _fuse_blocks_checked(c: Ctx, fcfg, bt, budget, bsz, decision):
-    """p15.blocktsdf with the plan made (and checked) BEFORE any fusion work: the voxel is never changed; not fitting -> VoxelBudgetError."""
+def _fuse_blocks_checked(c: Ctx, fcfg, bt, budget, bsz, decision, att=None):
+    """p15.blocktsdf with the plan made (and checked) BEFORE any fusion work: the voxel is never changed; not fitting -> VoxelBudgetError.
+    The per-frame cache (``c.bt_src``) is built once and reused by retry attempts; ``st_fusion`` deletes it at the end."""
     import json as _json
     from . import budget as B
     from .bt_frames import SessionFrames
     cdir = c.out / "bt_cache"
-    t0 = time.time()
-    src = SessionFrames(c.ex, c.tcsv, fcfg, cache_dir=cdir, sel=None, threads=8, log=c.log,
-                        progress=lambda f, m="": stage_ev("fusion", "progress", 0.02, m or "frame cache"))
-    t_cache = time.time() - t0
-    src.stats["trajectory"] = str(c.tcsv)
+    t_cache = 0.0
+    src = getattr(c, "bt_src", None)
+    if src is None:
+        t0 = time.time()
+        src = SessionFrames(c.ex, c.tcsv, fcfg, cache_dir=cdir, sel=None, threads=8, log=c.log,
+                            progress=lambda f, m="": stage_ev("fusion", "progress", 0.02, m or "frame cache"))
+        t_cache = time.time() - t0
+        src.stats["trajectory"] = str(c.tcsv)
+        c.bt_src, c.bt_cache_s = src, t_cache
+    t_cache = getattr(c, "bt_cache_s", t_cache)
     stage_ev("fusion", "progress", 0.04, "block planning (dry pass)")
     plan = B.plan(src, fcfg, budget, block_size_m=bsz, mesh=fcfg.mesh, progress=lambda f, m="": stage_ev("fusion", "progress", 0.04 + 0.02 * f, m))
     decision.update({"predicted_peak_mib": round(plan.predicted_peak_mib, 1), "monolithic_predicted_mib": round(plan.monolithic_mib, 1),
                      "units": len(plan.units), "total_blocks": int(plan.total_blocks)})
+    if att is not None:
+        att.update(predicted_peak_mib=round(plan.predicted_peak_mib, 1), units=len(plan.units), total_blocks=int(plan.total_blocks))
     if not plan.fits:
-        import shutil as _sh
-        _sh.rmtree(cdir, ignore_errors=True)
         raise VoxelBudgetError(
             f"requested voxel {fcfg.voxel * 1000:g} mm cannot be honoured: even block-wise fusion is predicted to peak at "
             f"{plan.predicted_peak_mib:.0f} MiB > GPU budget {budget:.0f} MiB ({'; '.join(plan.warnings) or 'no unit fits'})",
@@ -311,10 +380,48 @@ def _fuse_blocks_checked(c: Ctx, fcfg, bt, budget, bsz, decision):
                                  extra_report={"frame_cache": {**src.cache_info, "dir": str(cdir), "seconds_total": t_cache}})
     frep["timings_s"]["frame_cache_s"] = t_cache
     frep["timings_s"]["load_filter_s"] += t_cache; frep["timings_s"]["total_s"] += t_cache
-    (c.out / "fuse_report.json").write_text(_json.dumps(frep, indent=1, default=float))
-    import shutil as _sh
-    _sh.rmtree(cdir, ignore_errors=True)
+    frep["_plan_pred_mib"] = plan.predicted_peak_mib
+    (c.out / "fuse_report.json").write_text(_json.dumps({k: v for k, v in frep.items() if not k.startswith("_")}, indent=1, default=float))
     return frep
+
+
+def _free_gpu():
+    """After a failed attempt: drop Python references, give the Open3D caching allocator's pool back to the driver and CLEAR the sticky CUDA
+    error.  (Measured on this host: after a genuine cudaMalloc OOM the NEXT Open3D kernel launch raises ``OPEN3D_GET_LAST_CUDA_ERROR(): out of
+    memory`` / ``cudaErrorInvalidDevice`` once and works afterwards, so a retry would die immediately without this flush; and the pool is only
+    returned by the SECOND gc + release_cache round — the first one frees the tensors, the second the blocks they left in the cache.)"""
+    try:
+        import open3d.core as o3c
+    except Exception:
+        gc.collect(); return
+    dev = o3c.Device("CUDA:0")
+    for _ in range(4):
+        try:
+            o3c.Tensor.ones((16,), o3c.float32, dev).sum()
+            o3c.cuda.synchronize()
+            break
+        except BaseException:
+            continue
+    for _ in range(3):
+        gc.collect()
+        try:
+            o3c.cuda.synchronize(); o3c.cuda.release_cache()
+        except Exception:
+            pass
+
+
+RETRY_BUDGET_FACTOR = 0.6          # second retry: unit budget x 0.6 (of the smaller of the previous budget and its measured peak)
+RETRY_BUDGET_FLOOR = 1800.0        # MiB; below this the planner cannot fit a unit anyway (CUDA context + one-frame integrate temporaries)
+MAX_RETRIES = 2
+
+
+def attempt_sequence(mode: str, first_path: str, budget: float) -> list:
+    """Planned attempts [(path, budget_mib)] (budgets of the retries are refined at run time).  Only fusion_mode=auto retries (max 2)."""
+    if mode != "auto":
+        return [(first_path, budget)]
+    if first_path == "monolithic":
+        return [("monolithic", budget), ("blocks", budget), ("blocks", None)]
+    return [("blocks", budget), ("blocks", None), ("blocks", None)]
 
 
 def st_fusion(c: Ctx):
@@ -328,53 +435,129 @@ def st_fusion(c: Ctx):
     fcfg.filt.depth_min = p["depth_min"]; fcfg.filt.depth_max = p["depth_max"]
     from .monitor import gpu_free_mib
     free = gpu_free_mib()
-    if free is not None and free < budget + 2000:
-        print(f"WARN GPU: free {free:.0f} MiB < budget {budget:.0f} MiB + ~2 GB working set (OOM risk if other users grow)", flush=True)
+    if free is not None and free < budget + 500:
+        print(f"WARN GPU: free {free:.0f} MiB < budget {budget:.0f} MiB (the budget is a per-process GPU peak incl. CUDA context; OOM risk if other users grow)", flush=True)
     mode = p["fusion_mode"]
     c.log(f"fusion: voxel {p['voxel'] * 1000:g} mm (honoured exactly, never coarsened), GPU budget {budget} MiB, fusion_mode {mode}")
     decision = {"path": None, "reason": "", "predicted_peak_mib": None, "budget_mib": budget, "monolithic_predicted_mib": None, "units": None}
-    fp = {"requested": {"mode": mode, "voxel_m": p["voxel"], "budget_mib": budget}, "decision": decision, "actual": None}
+    attempts: list = []
+    fp = {"requested": {"mode": mode, "voxel_m": p["voxel"], "budget_mib": budget}, "decision": decision, "attempts": attempts, "actual": None,
+          "gpu_peak_definition": gpupeak.DEFINITION}
     c.rep["fusion_path"] = fp
     used = "monolithic"; frep = None
-    with GpuLock("stage" if c.gpu_lock == "stage" else "none"):
-        stage_ev("fusion", "progress", 0.01, "GPU lock acquired" if c.gpu_lock == "stage" else "start")
-        bt = _blocks_module() if mode in ("blocks", "auto") else None
-        mono = None
-        if mode in ("monolithic", "auto"):
-            from . import budget as B
-            pl, nsel = _p14_plan(c, fcfg)
-            mono = float(B.DEFAULT_MODEL.predict_monolithic(int(pl["blocks_at_requested_voxel"]), int(getattr(c, "fb_max", 0))))
-            decision.update({"monolithic_predicted_mib": round(mono, 1), "total_blocks": int(pl["blocks_at_requested_voxel"]), "frame_blocks_max": int(getattr(c, "fb_max", 0))})
-        if mode == "blocks":
+    from . import budget as B
+    stage_smp = gpupeak.TreeGpuSampler().start()
+    fault = FaultInjector()
+    try:
+        with GpuLock("stage" if c.gpu_lock == "stage" else "none"):
+            stage_ev("fusion", "progress", 0.01, "GPU lock acquired" if c.gpu_lock == "stage" else "start")
+            bt = _blocks_module() if mode in ("blocks", "auto") else None
+            mono = None
+            if mode in ("monolithic", "auto"):
+                cnt = _decision_counts(c, fcfg)
+                mono = float(B.DEFAULT_MODEL.predict_monolithic(cnt["blocks"], cnt["frame_blocks_mean"]))
+                decision.update({"monolithic_predicted_mib": round(mono, 1), "total_blocks": cnt["blocks"], "frame_blocks_max": cnt["frame_blocks_max"],
+                                 "frame_blocks_mean": round(cnt["frame_blocks_mean"], 1), "decision_pass_s": cnt["seconds"]})
+            first = "blocks"
+            if mode == "blocks":
+                if bt is None:
+                    raise PipelineError("fusion_mode=blocks requested but p15.blocktsdf is not available", code="other", stage="fusion")
+                decision.update({"path": "blocks", "reason": "fusion_mode=blocks requested"})
+            elif mode == "monolithic":
+                first = "monolithic"
+                decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1), "reason": "fusion_mode=monolithic requested"})
+                if mono > budget:
+                    raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: the monolithic TSDF is predicted to peak at {mono:.0f} MiB "
+                                           f"> GPU budget {budget:.0f} MiB; refusing to coarsen the voxel",
+                                           suggestion=f"单体 TSDF 预测峰值 {mono:.0f} MiB 超过预算 {budget:.0f} MiB。" + SUGGESTIONS["voxel_budget"])
+            else:                                   # auto
+                if mono <= budget:
+                    first = "monolithic"
+                    decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1),
+                                     "reason": f"monolithic peak predicted {mono:.0f} MiB <= budget {budget:.0f} MiB"})
+                elif bt is None:
+                    raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB "
+                                           f"and block-wise fusion (p15.blocktsdf) is not available", suggestion=SUGGESTIONS["voxel_budget"])
+                else:
+                    decision.update({"path": "blocks", "reason": f"monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB -> block-wise fusion"})
+            c.log(f"fusion: path {decision['path']} ({decision['reason']})")
+            stage_smp.mark("decision")
+            seq = attempt_sequence(mode, first, float(budget))
             if bt is None:
-                raise PipelineError("fusion_mode=blocks requested but p15.blocktsdf is not available", code="other", stage="fusion")
-            used = "blocks"; decision.update({"path": "blocks", "reason": "fusion_mode=blocks requested"})
-        elif mode == "monolithic":
-            decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1), "reason": "fusion_mode=monolithic requested"})
-            if mono > budget:
-                raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: the monolithic TSDF is predicted to peak at {mono:.0f} MiB "
-                                       f"> GPU budget {budget:.0f} MiB; refusing to coarsen the voxel",
-                                       suggestion=f"单体 TSDF 预测峰值 {mono:.0f} MiB 超过预算 {budget:.0f} MiB。" + SUGGESTIONS["voxel_budget"])
-        else:                                   # auto
-            if mono <= budget:
-                decision.update({"path": "monolithic", "predicted_peak_mib": round(mono, 1),
-                                 "reason": f"monolithic peak predicted {mono:.0f} MiB <= budget {budget:.0f} MiB"})
-            elif bt is None:
-                raise VoxelBudgetError(f"requested voxel {p['voxel'] * 1000:g} mm: monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB "
-                                       f"and block-wise fusion (p15.blocktsdf) is not available", suggestion=SUGGESTIONS["voxel_budget"])
-            else:
-                used = "blocks"
-                decision.update({"path": "blocks", "reason": f"monolithic peak predicted {mono:.0f} MiB > budget {budget:.0f} MiB -> block-wise fusion"})
-        c.log(f"fusion: path {decision['path']} ({decision['reason']})")
-        if used == "blocks":
-            frep = _fuse_blocks_checked(c, fcfg, bt, budget, p["block_size_m"] or None, decision)
-        else:
-            if decision["predicted_peak_mib"] is None: decision["predicted_peak_mib"] = round(mono, 1)
-            restore = _fusion_progress_hooks(tsdf, c)
-            try:
-                frep = tsdf.fuse_session(c.ex, c.tcsv, c.out, fcfg, log=c.log)
-            finally:
-                restore()
+                seq = [x for x in seq if x[0] == "monolithic"][:1] or seq[:1]
+            nseq = len(seq)
+            last_budget, last_peak = float(budget), None
+            for i, (path, bud) in enumerate(seq, 1):
+                if bud is None:                                  # retry budget: smaller than whatever just failed
+                    ref = min(last_budget, last_peak) if last_peak else last_budget
+                    bud = max(RETRY_BUDGET_FLOOR, RETRY_BUDGET_FACTOR * ref)
+                att = {"attempt": i, "path": path, "budget_mib": round(float(bud), 1), "outcome": None, "reason": None, "gpu_peak_mib": None,
+                       "predicted_peak_mib": None, "seconds": None}
+                attempts.append(att)
+                if i > 1:
+                    decision["retried"] = True
+                    c.log(f"fusion: attempt {i}/{nseq}: {path} with unit budget {bud:.0f} MiB (voxel unchanged)")
+                    stage_ev("fusion", "progress", 0.03, f"retry {i - 1}: {path}, budget {bud:.0f} MiB")
+                a_smp = gpupeak.TreeGpuSampler().start()
+                t_att = time.time()
+                restore_fault = fault.arm(i, tsdf)
+                c.smp = a_smp
+                try:
+                    if path == "blocks":
+                        dscratch = decision if i == 1 else {}            # the decision records the FIRST choice; retries are described by attempts[]
+                        frep = _fuse_blocks_checked(c, fcfg, bt, bud, p["block_size_m"] or None, dscratch, att)
+                    else:
+                        att["predicted_peak_mib"] = round(mono, 1)
+                        restore = _fusion_progress_hooks(tsdf, c)
+                        try:
+                            frep = tsdf.fuse_session(c.ex, c.tcsv, c.out, fcfg, log=c.log)
+                        finally:
+                            restore()
+                    att["outcome"] = "ok"; used = path
+                except BaseException as e:
+                    if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                        raise
+                    oom = is_gpu_oom(e)
+                    att["outcome"] = "oom" if oom else ("not_fit" if isinstance(e, VoxelBudgetError) else "failed")
+                    att["reason"] = f"{type(e).__name__}: {str(e)[:300]}"
+                    c.log(f"fusion: attempt {i} ({path}, budget {bud:.0f} MiB) {att['outcome']}: {att['reason']}")
+                    if oom: print("WARN GPU: CUDA out of memory in the fusion stage", flush=True)
+                    if (not oom and not (isinstance(e, VoxelBudgetError) and i > 1)) or i == nseq:
+                        if oom:
+                            raise PipelineError(
+                                f"GPU out of memory in the fusion stage after {i} attempt(s) ({', '.join(a['path'] + '@' + str(int(a['budget_mib'])) + ' MiB' for a in attempts)}); "
+                                f"voxel {p['voxel'] * 1000:g} mm was NOT changed. Last error: {att['reason']}", code="gpu_oom", suggestion=SUGGESTIONS["gpu_oom"], stage="fusion") from e
+                        raise
+                    if not oom:                                  # retry budget cannot fit a unit: the memory shortage is the root cause
+                        raise PipelineError(
+                            f"GPU out of memory in attempt {i - 1} and the reduced retry budget {bud:.0f} MiB cannot hold a unit at voxel {p['voxel'] * 1000:g} mm "
+                            f"({str(e)[:200]}); voxel NOT changed.", code="gpu_oom", suggestion=SUGGESTIONS["gpu_oom"], stage="fusion") from e
+                    frep = None
+                    shutil.rmtree(c.out / "bt_tmp", ignore_errors=True)
+                finally:
+                    restore_fault()
+                    c.smp = None
+                    pk = a_smp.stop()
+                    att["gpu_peak_mib"] = round(pk, 1) if a_smp.samples else None
+                    att["gpu_phase_peaks_mib"] = dict(a_smp.phases) or None
+                    att["seconds"] = round(time.time() - t_att, 2)
+                    stage_smp.mark(f"attempt{i}")
+                    last_budget, last_peak = float(bud), pk or None
+                if att["outcome"] != "ok":
+                    # must run OUTSIDE the try/except/finally: while the handler's exception (its traceback keeps the failed TSDF alive) is still
+                    # referenced, release_cache() frees nothing (measured: 922 MiB held inside the finally, 506 MiB right after the statement)
+                    _free_gpu()
+                    try:
+                        from .bt_gpu import process_gpu_mib
+                        att["gpu_held_after_release_mib"] = round(process_gpu_mib() or 0.0, 1)
+                    except Exception:
+                        pass
+                if att["outcome"] == "ok":
+                    break
+    finally:
+        stage_smp.stop()
+        shutil.rmtree(c.out / "bt_cache", ignore_errors=True)
+        c.bt_src = None
     c.rep["fusion"] = {k: v for k, v in frep.items() if not k.startswith("_")}
     c.rep["fusion_mode_used"] = used
     c.timings["fusion_s"] = time.time() - t0
@@ -382,12 +565,19 @@ def st_fusion(c: Ctx):
     if abs(c.voxel_used - p["voxel"]) > 1e-9:       # defence in depth: must never happen (auto_voxel is off)
         raise VoxelBudgetError(f"internal: fusion used voxel {c.voxel_used} != requested {p['voxel']}")
     fu = c.rep["fusion"]
-    fp["actual"] = {"path": used, "voxel_m": c.voxel_used, "voxel_changed": False, "gpu_peak_mib": fu.get("gpu_mem_this_process_mib_peak"),
-                    "gpu_peak_source": "process self-report (NVML per-pid); replaced by job-tree nvidia-smi sampling when the console ran the job",
+    final = attempts[-1]
+    ph = stage_smp.phases
+    peak = max([v for v in (ph.get("decision"), final.get("gpu_peak_mib")) if v is not None] or [None]) if (ph or final.get("gpu_peak_mib") is not None) else None
+    fp["actual"] = {"path": used, "voxel_m": c.voxel_used, "voxel_changed": False, "gpu_peak_mib": peak,
+                    "gpu_peak_source": "pipeline " + gpupeak.DEFINITION + " (decision pass + final attempt; the job-level sampler may raise it)",
+                    "gpu_peak_stage_mib": round(stage_smp.peak_mib, 1), "gpu_phase_peaks_mib": dict(ph),
+                    "gpu_peak_self_mib": fu.get("gpu_mem_this_process_mib_peak"),
+                    "gpu_peak_self_note": "secondary: the fusion code's own meter (p14: every 50 frames, misses the extraction peak; p15: starts after planning) - not comparable to budgets",
+                    "retries": len(attempts) - 1,
                     "host_peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1), "frames": fu.get("frames_integrated"),
                     "points": fu.get("points"), "triangles": fu.get("mesh_triangles"), "seconds": round(time.time() - t0, 2)}
     return {"mode": used, "points": fu.get("points"), "triangles": fu.get("mesh_triangles"),
-            "voxel_used": c.voxel_used, "frames": fu.get("frames_integrated"), "gpu_peak_mib": fu.get("gpu_mem_this_process_mib_peak")}
+            "voxel_used": c.voxel_used, "frames": fu.get("frames_integrated"), "gpu_peak_mib": peak, "retries": len(attempts) - 1}
 
 
 def st_mesh_post(c: Ctx):

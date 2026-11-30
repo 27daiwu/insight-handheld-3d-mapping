@@ -9,6 +9,9 @@
 <link rel="stylesheet" href="static/theme.css">
 <link rel="stylesheet" href="static/console.css">
 <link rel="stylesheet" href="static/components.css">
+<!-- P1.7 embed convention: ?embed=1 hides the top bar (capture UI iframes the console); see docs/P15_CONSOLE.md "与采集端 UI 对齐" -->
+<script>if (new URLSearchParams(location.search).get('embed') === '1') document.documentElement.classList.add('embed');</script>
+<style>html.embed #topbar { display: none !important; } html.embed #left, html.embed #right { top: 8px !important; }</style>
 </head>
 <body>
 <div id="app"></div>

@@ -60,7 +60,7 @@ const STR = {
     'vp.wait': '正在重建…', 'vp.wait.sub': '核心阶段完成后将自动显示模型（无需等待后处理）', 'vp.wait.queued': '排队等待 GPU…', 'vp.run.failed': '重建失败，详见任务面板',
     'log.err': '跳到错误', 'log.err.tip': '跳到下一条 ERROR（循环）', 'log.err.none': '没有 ERROR 日志', 'log.allruns': '全部运行', 'log.allruns.tip': '默认只显示当前选中重建的日志', 'log.copy': '复制', 'log.copied': '已复制 {n} 行',
     'pick.pending': '精确吸附中…', 'pick.pending.tip': '正在原始几何上做精确吸附 (POST /pick/refine)', 'pick.exact.mesh': '精确（原始网格）', 'pick.exact.points': '精确（原始点云）', 'pick.exact.tip': '两端点已吸附到原始全分辨率几何，距离由精确点计算',
-    'pick.approx': '近似(LOD)', 'pick.approx.tip': '未能精确吸附：点取自显示用 LOD 几何，误差上界为估计值', 'pick.src.original_mesh': '原始网格 mesh.ply', 'pick.src.original_points': '原始点云 map.ply', 'pick.src.lod_unrefined': 'LOD 显示几何（未精确化）',
+    'pick.approx': '近似(LOD)', 'pick.approx.tip': '未能精确吸附：点取自显示用 LOD 几何；± 值 = 该 LOD 到原始几何距离的抽样最大值（含量化），是估计值而非保证的上界', 'pick.src.original_mesh': '原始网格 mesh.ply', 'pick.src.original_points': '原始点云 map.ply', 'pick.src.lod_unrefined': 'LOD 显示几何（未精确化）',
     'pick.nosnap': '半径 {r} cm 内没有原始几何', 'pick.failed': '精确吸附失败：{e}。已标记为近似(LOD)，可重试。', 'pick.stillapprox': '仍无法精确吸附',
     'meas.exactgeo': '测量时强制原始几何', 'meas.exactgeo.tip': '测量模式下加载最高精度 LOD（原始网格 lod=full，超过内存预算时用 LOD2）作为拾取几何；结束测量后恢复', 'meas.source': '来源', 'meas.retry': '重试精确吸附',
     'meas.acc.title': '绝对精度', 'meas.acc.tip': '来自 absacc.evaluate_run：只有与独立实测参考比较才构成绝对精度；地图内距离不是精度', 'meas.acc.noref': '无独立实测参考：未评估绝对精度（地图内距离不代表精度）。', 'q.accuracy': '绝对精度评估 (accuracy)', 'q.acc.load': '加载评估', 'q.acc.na': '后端未提供绝对精度评估（需要现场实测参考值）',

@@ -20,7 +20,7 @@ def _p(key, label, typ, default, group, help, advanced=False, min=None, max=None
 SCHEMA: list[dict] = [
     _p("mode", "重建模式", "choice", "standard", G_BASIC, "fast / standard / fine = 一组参数预设（见 modes）；显式给出的参数覆盖预设。体素始终按所请求的值执行，放不下时任务明确失败而不是静默放大。", choices=["fast", "standard", "fine"]),
     _p("auto_post", "自动后处理", "bool", False, G_MESH, "核心重建完成后自动排队后处理任务（fine 预设为 true）；否则在界面手动触发。", advanced=True),
-    _p("voxel", "体素大小", "float", 0.01, G_BASIC, "TSDF 体素边长。越小细节越多、显存越大；超出显存预算时 p14 会自动放大体素。", min=0.003, max=0.08, unit="m", step=0.001),
+    _p("voxel", "体素大小", "float", 0.01, G_BASIC, "TSDF 体素边长。越小细节越多、显存越大；体素不会被静默放大：auto 模式放不下单体会自动改用分块（体素不变），分块也放不下则任务明确失败。", min=0.003, max=0.08, unit="m", step=0.001),
     _p("route", "轨迹路线", "choice", "fused", G_BASIC, "fused = VIO 旋转 + 视觉平移 + 回环优化（P1.4 最优）；vio = 仅使用 VIO 位姿。", choices=["fused", "vio"]),
     _p("loops", "回环闭合", "bool", True, G_BASIC, "fused 路线下启用经验证的回环约束（仅对有回环的数据有意义）。"),
     _p("frame_stride", "帧步长", "int", 1, G_BASIC, "每 N 帧深度取 1 帧参与融合；>1 更快但更稀疏。", min=1, max=20),
@@ -35,7 +35,7 @@ SCHEMA: list[dict] = [
     _p("trunc_max", "截断上限", "float", 0.15, G_TRUNC, "自适应截断上限 / 固定截断值。", min=0.01, max=1.0, unit="m", step=0.01, advanced=True),
     _p("trunc_k", "截断系数 k", "float", 3.0, G_TRUNC, "σ_t 的放大倍数。", min=0.5, max=10.0, step=0.1, advanced=True),
     _p("trunc_b", "截断 z² 系数 b", "float", 0.04, G_TRUNC, "σ_t(z)=a+b·z²（深度相对误差约 4 %）。", min=0.0, max=0.2, step=0.005, advanced=True),
-    _p("gpu_budget_mib", "显存预算", "int", 0, G_MEM, "体素数据显存预算（MiB）。0 = 自动（按当前空闲显存，保留 3.5 GB）。共享 GPU 上限 12000。", min=0, max=12000, unit="MiB", step=500),
+    _p("gpu_budget_mib", "显存预算", "int", 0, G_MEM, "GPU 峰值预算（MiB，进程树 nvidia-smi 按进程显存，含 CUDA context 与缓存池——预测、预算与报告用同一定义）。0 = 自动（空闲显存 − 2 GB，上限 10000）。共享 GPU 上限 12000。", min=0, max=12000, unit="MiB", step=500),
     _p("block_size_m", "分块边长", "float", 0.0, G_MEM, "分块 TSDF 的块边长。0 = 自动。仅 fusion_mode=blocks/auto 生效。", min=0.0, max=50.0, unit="m", step=0.5, advanced=True),
     _p("mesh_post", "网格后处理", "bool", True, G_MESH, "融合后生成 mesh_clean.ply（去碎片/退化面）、mesh_lod1/2.ply 与 mesh_quality.json；原始 mesh.ply 永不修改。"),
     _p("mesh_clean_small", "去除漂浮碎片", "bool", True, G_MESH, "移除面积和范围都很小的孤立连通分量（floaters）。", advanced=True),

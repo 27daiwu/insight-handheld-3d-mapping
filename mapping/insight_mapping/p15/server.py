@@ -20,7 +20,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 
-from . import assets, exports, params as P, pick
+from . import appinfo, assets, exports, params as P, pick
 from .datasets import Datasets
 from .logbus import LogBus
 from .monitor import Monitor
@@ -374,6 +374,11 @@ def create_app(cfg: Config) -> Flask:
         except Exception:
             return None
 
+    def _bound_meta(bound):
+        """Wording of pick_error_bound_m (P1.7): the sampled-maximum LOD display error; exact picks carry no bound."""
+        return {"pick_error_kind": "lod_display_sampled_max" if bound is not None else None,
+                "pick_error_note": pick.BOUND_NOTE if bound is not None else None}
+
     def _refine_pair(run, rid, pa, pb, radius=pick.DEFAULT_RADIUS, wait_s=20.0):
         """Server-side exact refinement of two clicks on the ORIGINAL geometry -> (a, b, extra) or raises pick.PickError / pick.Building."""
         r = pick.refine(scenes, rid, run.dir, [pa, pb], radius, "auto", wait_s=wait_s)["results"]
@@ -383,7 +388,7 @@ def create_app(cfg: Config) -> Flask:
         src = srcs.pop() if len(srcs) == 1 else "lod_unrefined"
         info = lambda x: {"source": x["source"] if x["snap"] != "none" else "lod_unrefined", "triangle": x["triangle"], "snap": x["snap"],
                           "dist_to_input_m": x["dist_to_input_m"], "radius_used_m": x["radius_used_m"]}
-        return pa_, pb_, {"a_input": list(pa), "b_input": list(pb), "pick_source": src, "pick_error_bound_m": None if src != "lod_unrefined" else None,
+        return pa_, pb_, {"a_input": list(pa), "b_input": list(pb), "pick_source": src, "pick_error_bound_m": None, "pick_error_kind": None, "pick_error_note": None,
                           "a_pick": info(ra), "b_pick": info(rb)}
 
     @app.post("/api/runs/<rid>/measurements")
@@ -400,11 +405,12 @@ def create_app(cfg: Config) -> Flask:
         if bound is None:
             bound = _default_bound(run, layer, d.get("variant"), d.get("lod"))
         extra = {"a_input": a, "b_input": b, "pick_source": "lod_unrefined", "pick_error_bound_m": bound, "a_pick": None, "b_pick": None}
+        extra.update(_bound_meta(bound))
         warn = None
         if refine and layer != "trajectory":
             try:
                 a, b, extra = _refine_pair(run, rid, a, b, float(d.get("radius_m", pick.DEFAULT_RADIUS)))
-                if extra["pick_source"] == "lod_unrefined": extra["pick_error_bound_m"] = bound
+                if extra["pick_source"] == "lod_unrefined": extra["pick_error_bound_m"] = bound; extra.update(_bound_meta(bound))
             except pick.Building as e: warn = "refine: scene still building (" + e.state.get("msg", "") + ")"
             except pick.PickError as e: warn = f"refine: {e}"
         m = store.add_measurement(rid, a, b, label, layer, extra)
@@ -467,16 +473,29 @@ def create_app(cfg: Config) -> Flask:
     # ------------------------------------------------------------------ absolute accuracy (thin wrapper, agent C's module)
     @app.get("/api/runs/<rid>/accuracy")
     def api_accuracy(rid):
+        """Always {level, statement, grade_text, evidence, n_items, items[], warnings[]} (+ all absacc.evaluate_run fields); see appinfo.normalize_accuracy."""
         run = get_run(rid)
         try:
             from . import absacc
             fn = absacc.evaluate_run
         except (ImportError, AttributeError):
-            return err("absolute-accuracy evaluation (p15.absacc.evaluate_run) is not available in this build", 501)
+            return jsonify(appinfo.normalize_accuracy(None, "p15.absacc.evaluate_run is not available in this build", rid))
         try:
-            return jsonify(fn(run.dir))
+            return jsonify(appinfo.normalize_accuracy(fn(run.dir), None, rid))
         except Exception as e:
-            return err(f"{type(e).__name__}: {e}", 500)
+            bus.warn("server", f"accuracy evaluation of {rid} failed: {type(e).__name__}: {e}", run=rid)
+            return jsonify(appinfo.normalize_accuracy(None, f"{type(e).__name__}: {e}", rid))
+
+    # ------------------------------------------------------------------ app info / UI alignment (P1.7)
+    @app.get("/api/app")
+    def api_app(): return jsonify(appinfo.app_info(cfg))
+
+    @app.get("/api/ui/tokens")
+    def api_ui_tokens():
+        try:
+            return jsonify(appinfo.ui_tokens())
+        except OSError as e:
+            return err(f"theme.css not readable: {e}", 404)
 
     # ------------------------------------------------------------------ export / files / delete
     @app.get("/api/runs/<rid>/export")

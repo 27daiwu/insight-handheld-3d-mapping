@@ -86,3 +86,36 @@ python -m insight_mapping.p16.uvtex patch --mesh <mesh.ply> --cache <cache> --tr
 - 所有统计取决于被选帧/块，未提供置信区间；统计趋势在不同场景间并不一致，勿外推。
 - 遮挡场景使用完整网格 Embree 场景，内存峰值约 1–2.5 GB（11.8 M 面）。
 - 测试：`tests/test_p16_visual.py`（合成已知噪声平面、深度边、台阶保持、UV 图集/导出往返、原件哈希不变与 manifest）。
+
+## 5. 重着色验证（P1.7 R2，`p16/recolor.py`，维护说明）
+
+- 用途：从 RGB 关键帧重估顶点色，附加输出 `mesh_recolor.ply` + `mesh_recolor.manifest.json`（基础 sha256 + 参数），基础网格只读。**P1.7 留出验证结论：不采纳为流水线默认步骤**（见 `work/p17/reports/R2/REPORT.md`）。代码保留供复验/按需使用。
+- API：`recolor(V, F, C0, sess, frames=None, params=RecolorParams(), occ=None) -> (colours (n,3) float32 0..1, info)`；`recolor_mesh`（含 `densify`，改变三角形数，默认关）；`write_recolor(mesh_in, out_dir, cache, traj, params, box, plane)`；`eval_patch(...)`（留出验证，复用 `uvtex.choose_frames` 的划分：训练∩留出=∅，两侧隔离 15 帧）。CLI：`python -m insight_mapping.p16.recolor run|eval --mesh … --cache … --traj … --out … [--box … --plane …]`。
+- 组件（`RecolorParams`，`preset('<名>' | 'all' | 'none' | 'no_<名>' | 'a+b')`）：cos、dist、sharp_frame、drop_blur、sharp_local、exposure（每帧每通道稳健 log 增益）、robust（Huber IRLS）、prefilter。默认只开 `exposure+robust`（验证中唯一一致有益的组合；`all` 在地面补丁上差于无组件）。
+- 评估口径（避免泄漏）：所有方法只用训练帧；P1.4 写入网格的原顶点色用了全部帧，对其有利。主指标 `psnr_gc`（留出帧按单一标量增益校正）+ 原始 PSNR、`grad_top_ratio`（真图梯度前 10 % 像素处的渲染/真图梯度比）；配对差按留出块 bootstrap。白墙等无纹理补丁梯度比无意义。
+- 成本/内存：每观测约 1 µs（CPU）、峰值 RSS 约 330–430 B/观测（`chunk_vertices` 控制：默认 150 k 顶点/块）；全 scale_test（161 M 观测）170 s、9.6 GB。room_loop 全量外推 5–60 min、12–18 GB（不确定度 2–3×）。
+- 局限：3 补丁×2 划分；评估是自一致性不是绝对精度；加密（`densify`）在半分辨率源图上无收益；未做全网格留出评估。测试：`tests/test_p17_recolor.py`。
+
+## 5. 归因工具（`p16/attrib.py`，P1.7）
+
+用途：把墙面起伏 / 边缘 / 薄物体缺失拆到 原生深度、轨迹、深度滤波、TSDF 融合 四个环节。只读复用冻结的 `p14.depthq / p14.tsdf`，**不改任何流水线参数**；`fuse_frames` 的变体配置仅用于归因实验。CPU 为主，`fuse_frames` 需 CUDA（用 `flock /tmp/p15_gpu.lock` 包裹，小场景 <2 GB）。
+
+| 函数 | 作用 |
+|---|---|
+| `WallField(seq, n, d, ...)` | 把原始深度帧按位姿重投影到参考平面 (n,d)：每像素残差 r、平面内坐标 (s,t)、像素 (u,v)、帧号；`resid(T)` 可换位姿数组 |
+| `trimmed_cell_map(r,s,t,tau,cell,bounds,min_count,weights)` | 无 TSDF 参考：每个平面格内以截断带 tau（同 TSDF 截断）的（加权）截断均值；`region_waviness` 对圆盘做单平面拟合（B2 定义：残差 std） |
+| `plane_waviness(V,n,d,center,radius,band)` | 网格顶点版起伏（std_fit/mad_fit/rms_ref/bias_ref/局部 2 cm σ）；`band` 须大于墙面系统偏移，否则样本被截断 |
+| `per_frame_plane_align`, `split_half_persistence` | 每帧刚体（偏移+2 倾斜）剔除；交错时间块的两半图的共享/非共享起伏 |
+| `perturb_poses(T, kind, sigma_t, sigma_r_deg, corr_frames, drift_per_m)` | 已知量级的位姿扰动：`white` 逐帧独立 / `corr` 平滑 / `drift` 随距离随机游走；旋转绕传感器中心。`relative_pose_error`、`route_disagreement`：相对运动（间隔 gap 帧）差，刚体偏移抵消 |
+| `edge_thin_masks`, `stage_counts`, `merge_counts` | 原始帧的边缘带（≤3 px）/薄结构（内切宽 ≤12 px）分类；对 `dq.prefilter` 同序插桩，按阶段与类别统计被删像素（range/border/flying mixed/isolated/span） |
+| `support_counts`, `warp_depth_weight` | 参考帧像素在邻帧中的一致观测数与累计 TSDF 权重（= min_weight 判据的代理） |
+| `synth_scene`, `render_depth`, `sim_native_noise`, `sim_stereo_sgbm`, `procedural_texture` | 已知真值合成场景（墙面 + 竖杆 + 台阶块，Embree 光线投射）、深度误差模型、SGBM 立体代理（仅代理，原生匹配器未知） |
+| `fuse_frames(depths, poses, K, cfg)` | 与生产相同的 `prefilter → weight_map/trunc_map → WeightedTSDF.integrate → prune → 行进立方体 → clean_mesh`，返回顶点/面 |
+| `sample_object_surface`, `visible_gt_points`, `thin_recall` | 合成物体真值表面点、可见性、对网格的召回（距离阈值） |
+
+注意事项：
+- 位姿数组为 `T_world_depth`；`DepthSeq` 图像尺寸 544×640（宽×高）。
+- 起伏指标对圆盘半径敏感（σ∝r）；比较时半径、`band`、平面必须一致。
+- 合成误差回放（`E = z_raw/z_plane − 1`，相对误差场）把真实原生误差带入已知几何，但无法回放物体边缘处的真实匹配误差；白墙误差场是纹理面的悲观上界。
+- 薄杆（≤1 体素）召回对体素晶格相位敏感，须多相位/多种子复核（相位由 `synth_scene` 的 `centre_w` 平移控制）。
+- 测试：`tests/test_p17_attrib.py`（CPU，合成）。归因实验脚本与结果在本地 `work/p17/reports/R1/`（不入库）。

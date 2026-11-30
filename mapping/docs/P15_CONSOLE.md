@@ -59,20 +59,29 @@ Web 控制台 = Flask 服务 + 任务管理 + 资源监控 + 统一日志 + 资�
 ### 诚实的融合路径（体素永不被静默改变）
 
 - 控制台的所有融合都设置 `p14 TSDFConfig.auto_voxel=False`：p14 的“放不下就把体素放大 1.5/2/3 倍”被禁用。用户请求的体素**总是**被执行；放不下则任务**明确失败**（`failure.code="voxel_budget"`，附建议：提高 `gpu_budget_mib`、改用分块、选更大体素），不会降级产出别的分辨率。融合结束后还有一次自检：`voxel_used != requested` 直接报错。
-- `fusion_mode=auto`：先做 p14 dry pass 得到体素块数与单帧最大块数，用 `p15.budget` 内存模型预测单体峰值；≤ 预算走单体，否则分块。分块前先用 `budget.plan` 规划并校验（`plan.fits`），不满足即 `voxel_budget` 失败，**不会先融合再发现放不下**。`monolithic` 预测峰值超预算同样失败；`blocks` 强制分块。
+- `fusion_mode=auto`：先做一次轻量 dry pass（`pipeline._decision_counts`：每 2 帧的体素块并集 ×1.10 与每帧平均/最大块数，约 1–4 s，GPU 峰值≈CUDA context）得到场景块数 N 与每帧平均块数 f̄，用 `p15.budget` 单体模型预测**单体 GPU 峰值**；≤ 预算走单体，否则分块。分块前先用 `budget.plan` 规划并校验（`plan.fits`），不满足即 `voxel_budget` 失败，**不会先融合再发现放不下**。`monolithic` 预测峰值超预算同样失败；`blocks` 强制分块。
+- **统一 GPU 峰值定义（P1.7，`p15/gpupeak.py`）**：`GPU 峰值 = 作业进程树各进程 nvidia-smi/NVML 按进程显存（used_memory，含 CUDA context 与 Open3D 缓存池）之和随时间的最大值`。预测值（`budget.MemModel`）、预算（`gpu_budget_mib`、`auto_budget_mib`、`plan.fits`）、报告（`fusion_path.actual.gpu_peak_mib`、`attempts[].gpu_peak_mib`）和 UI 徽标全部使用这一个定义；融合代码自带的计量（p14 每 50 帧一次、p15 `GpuMeter` 从规划之后开始）只作为**次要字段** `gpu_peak_self_mib`，不参与预算/预测比较。默认预算 = 空闲显存 − 2000 MiB，上限 10000 MiB（共享 GPU 规则 12 GB）。
+- **auto 模式 OOM 自动重试（P1.7）**：CUDA OOM（异常文本或其 `__cause__` 链匹配 `out of memory | cudaErrorMemoryAllocation | CUDA_ERROR_OUT_OF_MEMORY | failed to allocate | bad_alloc | cudaMalloc … failed | Cannot allocate memory | MemoryError`；其他 CUDA 错误不重试）后，**仅 `fusion_mode=auto`**：① 单体失败 → 同体素分块（预算不变）；② 仍失败 → 分块预算 ×0.6（下限 1800 MiB）；最多 2 次重试，**体素从不改变**。每次尝试写入 `fusion_path.attempts[]`；全部失败 → `failure.code="gpu_oom"` 与建议。`monolithic`/`blocks` 显式模式不重试。每次失败后 `_free_gpu()` 释放缓存池并清除 CUDA 粘滞错误（实测：真实 cudaMalloc OOM 之后下一次 Open3D kernel 会再抛一次 `out of memory`/`cudaErrorInvalidDevice`）。进程被 OOM 直接杀死（SIGABRT/`std::bad_alloc` 终止）的情况不在进程内重试，仍由失败分类给出 `gpu_oom`（已知限制）。测试钩子：环境变量 `INSIGHT_FUSION_FAULT=oom:1[,2|all][;after=N]`（假 OOM）/ `oom_real:…`（真实 128 GiB cudaMalloc 失败），在第 k 次尝试的第 N 帧积分时触发，仅用于测试。
 - `mapping_report.json` 的 `fusion_path`（同时出现在 `GET /api/runs/<run>` 的 `mapping_report` 与 `fusion_path`）：
 
 ```json
 {"requested": {"mode": "auto", "voxel_m": 0.01, "budget_mib": 10000},
- "decision":  {"path": "monolithic|blocks", "reason": "...", "predicted_peak_mib": 2328.5, "budget_mib": 10000,
-               "monolithic_predicted_mib": 2328.5, "units": null, "total_blocks": 66195, "frame_blocks_max": 0},
- "actual":    {"path": "monolithic", "voxel_m": 0.01, "voxel_changed": false, "gpu_peak_mib": 5562.0,
-               "gpu_peak_source": "nvidia-smi per-pid sampling of the job process tree (0.5 s)", "gpu_peak_self_mib": 5562.0,
-               "host_peak_rss_mib": 1720.3, "frames": 421, "points": 916411, "triangles": 1693356, "seconds": 33.09, "viewable_after_s": 35.9}}
+ "decision":  {"path": "monolithic|blocks", "reason": "...", "predicted_peak_mib": 6692.8, "budget_mib": 10000,
+               "monolithic_predicted_mib": 6692.8, "units": null, "total_blocks": 66195, "frame_blocks_max": 11856,
+               "frame_blocks_mean": 10966.0, "decision_pass_s": 1.0, "retried": true},
+ "attempts":  [{"attempt": 1, "path": "monolithic", "budget_mib": 12000.0, "outcome": "oom", "reason": "RuntimeError: CUDA error: out of memory ...",
+                "gpu_peak_mib": 3866.0, "predicted_peak_mib": 6692.8, "seconds": 2.97, "gpu_held_after_release_mib": 474.0},
+               {"attempt": 2, "path": "blocks", "budget_mib": 12000.0, "outcome": "ok", "reason": null, "gpu_peak_mib": 2212.0,
+                "predicted_peak_mib": 2407.1, "seconds": 22.36, "units": 1, "total_blocks": 58606}],
+ "actual":    {"path": "blocks", "voxel_m": 0.01, "voxel_changed": false, "gpu_peak_mib": 2212.0, "gpu_peak_stage_mib": 3904.0, "retries": 1,
+               "gpu_peak_source": "pipeline max over time of nvidia-smi/NVML per-pid used_memory summed over the job process tree (includes CUDA context + allocator pool) …",
+               "gpu_phase_peaks_mib": {"decision": 460.0, "attempt1": 3904.0, "attempt2": 3866.0},
+               "gpu_peak_self_mib": 2189.0, "host_peak_rss_mib": 1720.3, "frames": 421, "points": 916411, "triangles": 1693356, "seconds": 26.6},
+ "gpu_peak_definition": "max over time of nvidia-smi per-pid used_memory summed over the job process tree (includes CUDA context + allocator pool)"}
 ```
 
-  `gpu_peak_mib`：控制台每 0.5 s 对 job 进程树做 `nvidia-smi --query-compute-apps` 采样并取峰值（`gpu_peak_source` 说明来源）；该主机不报告 per-pid 显存时回退为整卡“峰值 − 任务开始时已用”（`…whole-GPU delta…`，包含其他用户的变化），独立运行 pipeline（无控制台）时为进程自报（NVML，50 ms）。`gpu_peak_self_mib` 保留自报值。run 列表/详情的徽标 `fusion_path.badge`，如 `blocks · 10 mm · 3.4 GB`。
-- 预测与实测：单体路径的预测由 p14 的块数 + 单帧最大块数（采样每 8 帧）代入 `p15.budget` 模型；`gpu_peak_mib` 是事后实测（含 CUDA 上下文与 Open3D 缓存池），二者都写入报告，预算比较使用预测值。分块路径预测与实测相差 < 5 %。
+  `attempts[].outcome ∈ ok | oom | not_fit | failed`；`decision` 永远记录**第一次**选择（重试后 `retried: true`），实际路径看 `actual.path`。`actual.gpu_peak_mib` = 产出结果的那条路径（含决策 pass）的峰值；跨所有尝试的整段峰值在 `actual.gpu_peak_stage_mib`。控制台还会每 0.5 s 对 job 进程树采样（同一定义）并取较大者（`gpu_peak_job_mib`/`gpu_peak_pipeline_mib` 保留两个来源；发生重试时作业级峰值属于失败的尝试，不覆盖，见 `gpu_peak_stage_job_mib`）；该主机不报告 per-pid 显存时回退为整卡“峰值 − 任务开始时已用”（`…whole-GPU delta…`，含其他用户的变化）。run 列表/详情的徽标 `fusion_path.badge`，如 `blocks · 10 mm · 3.4 GB`。
+- 预测与实测（P1.7 重新拟合，表见 `docs/P15_LARGE_SCENE.md` §3.4）：单体 `peak = 1.10·(ctx + grid(1.2N+2000) + 0.3264·f̄ + 0.01464·N)`；分块单元 `peak = 1.05·(ctx + grid + max(积分临时, 提取临时))`。安全规则：已知全部测量上 预测 ≥ 实测（单体另含留一法）。
 
 ### 失败对象与日志
 
@@ -88,8 +97,8 @@ job（及 run.json）的 `failure`：`{stage, message, last_lines[≤12], sugges
 - 场景（Open3D `RaycastingScene`，CPU/Embree；点则 `cKDTree`）**懒建一次**，内存 LRU 缓存 2 个；首次构建超过 ~1.5 s 返回 **202** `{state:"building", progress, msg, retry_after_s}`（带 `Retry-After`），重复同一请求直到 200。构建前按 150 B/三角形估算内存，空闲内存不足返回 507。删除 run 时清缓存。
 - 精度：BVH 是 float32，只用来选三角形；返回点用原始 float64 顶点在该三角形上精确计算，故点在原始网格上的残差 ~1e-15 m；距离与暴力求解的差 < 2e-8 m（仅在两个三角形距离相差 < ~1e-6 m 的平局时可能选到邻近三角形）。
 - 测量对象（`measurements.json`、GET/POST/PATCH）新增字段：`a_input`/`b_input`（原始点击）、`a`/`b`（精确化后的点，距离由它们计算）、`pick_source`（`original_mesh|original_points|lod_unrefined`）、`pick_error_bound_m`（仅未精确化时，由客户端给出的 LOD 显示误差上界）、`a_pick`/`b_pick`（`{source,triangle,snap,dist_to_input_m,radius_used_m}`）、失败时 `refine_error`。`POST measurements` 默认 `refine:true`（服务器精确化，最长等待 20 s 场景构建）；`refine:false` 保留原始点击并标记 `lod_unrefined`；`PATCH {refine:true}` 由 `a_input/b_input` 重新精确化。CSV/JSON 导出包含这些列。
-- LOD 显示误差上界：`assets` 阶段（及对旧/导入 run 的后台懒计算）为每个已存在的 LOD 容器计算 `display_error_bound_m` 并缓存在 `viewer_cache/lod_bounds.json`：网格 = LOD 表面随机样本（2 万点）到**原始网格**的最大距离 + 16 位量化误差（另有 p99 值）；点 = 原始点样本到最近显示点的最大距离（子采样间距）+ 量化误差；原始变体为 0。`GET …/layers` 的 variants 带该字段（点：每个 lodN 变体一个数；网格：`{lod: 米}`；尚未算出时为 null/空，随后自动补齐）。未精确化的测量（`refine:false` 或精确化失败）的 `pick_error_bound_m`：客户端传入值优先，否则服务器按 `variant`/`lod`（默认 LOD0）从缓存取真实上界，不再是 null。
-- 其他：`GET /api/runs/<run>/accuracy` 是 `p15.absacc.evaluate_run(run_dir)` 的薄封装（模块缺失时 501）。
+- **LOD 显示误差（P1.7 措辞更正）**：`assets` 阶段（及对旧/导入 run 的后台懒计算）为每个已存在的 LOD 容器计算并缓存在 `viewer_cache/lod_bounds.json`。统计量是 **2 万个随机样本上的最大距离 + 16 位量化半步**——是最大值的**抽样估计**，**不是保证的数学上界**（再抽一个样本超过它的概率 ≈ 1/(n+1)，局部极小的最坏点可能漏掉）；p99 另给出。网格 LOD = LOD 表面样本到**原始网格**的距离；点 LOD = 原始点样本到最近显示点的距离（子采样间距）；全部点都显示时只剩量化误差（`bound_kind: exact_points_quant_only`）；原始变体为 0（`exact`）。字段：`display_error_bound_m`（沿用旧名 = 抽样最大值 + 量化，UI 已读取）、`display_error_max_m`（同值，明确名称）、`display_error_p99_m`（p99 + 量化）、`bound_kind`（`sampled_max_plus_quant|exact_points_quant_only|exact`）、`bound_samples`；`GET …/layers`：点变体为标量，网格变体为 `{lod: 值}`，层级另有 `bound_note`（完整定义，英文）。尚未算出时为 null/空，随后自动补齐。未精确化的测量（`refine:false` 或精确化失败）的 `pick_error_bound_m`：客户端传入值优先，否则服务器按 `variant`/`lod`（默认 LOD0）从缓存取该抽样最大值；同时写入 `pick_error_kind: "lod_display_sampled_max"` 与 `pick_error_note`；精确拾取（`original_*`）不继承该误差（二者为 null）。CSV 导出末尾新增列 `pick_error_kind`。
+- 其他：`GET /api/runs/<run>/accuracy` 返回稳定形状（见 §4 表）：评估器缺失/出错也是 HTTP 200 + `level:"NOT_EVALUATED"` + `warnings`，不再 501/500。
 
 ## 2. 启动
 
@@ -158,7 +167,9 @@ SIGTERM/SIGINT 时服务器会终止运行中的任务进程组。后台运行�
 | `GET /api/jobs`、`GET /api/jobs/<id>` | job：`{job_id, run_id, dataset, kind, phase, viewable, mode, post, failure, state: queued\|running\|done\|failed\|cancelled, stage, stages:[{name,state,progress,elapsed_s,msg,metrics?}], progress, eta_s, created, started, finished, error, waiting_gpu, queue_pos, summary}`；详情含 `params` |
 | `POST /api/runs/<run>/postprocess` `{options?}` | 排队后处理任务（见 §1b），201 `{job_id,run_id}` |
 | `POST /api/runs/<run>/pick/refine`、`pick/ray`、`GET …/pick/status` | 原始几何精确拾取（见 §1b） |
-| `GET /api/runs/<run>/accuracy` | `absacc.evaluate_run` 薄封装（缺失 501） |
+| `GET /api/runs/<run>/accuracy` | `absacc.evaluate_run` 的稳定封装：**总是** `{level, statement, grade_text, evidence, n_items, items[], warnings[]}`（+ `evaluate_run` 的全部原字段，向后兼容 `level/grade/statement/n_reference_items`）；无参考 = `level:"NOT_EVALUATED"`；评估器出错/缺失也返回该形状（`warnings` 含原因，`error` 字段），HTTP 200 |
+| `GET /api/app` | `{name, version, baseline, api_version, capabilities[], paths:{data_dir, sessions_root}, ui:{tokens_url, contract_version, embed}, gpu_peak_definition}`（见 §13） |
+| `GET /api/ui/tokens` | `web/theme.css` `:root` 自定义属性的 JSON：`{contract_version, sha256, color_scheme, count, tokens{--name: value}, groups{}, css}`（见 §13） |
 | `POST /api/jobs/<id>/cancel` | 结束整个进程组（SIGTERM，4 s 后 SIGKILL）；排队中的任务直接取消 |
 | `GET /api/logs?run=<id\|*>&since=<seq>&level=&q=&limit=` | `{next, items:[{seq,t,level,src,stage,msg,run}]}`；`level` 为最低级别（`WARN` 返回 WARN+ERROR）；`q` 为大小写不敏感子串 |
 | `GET /api/events` | SSE：`log`（日志项）、`job`（job 对象变化）、`resources`（1 Hz 样本）、`run`（run 列表变化 `{run_id,state}`/`{run_id,deleted}`）；连接时先推送当前 job 与资源快照，5 s 心跳注释 |
@@ -277,7 +288,7 @@ header：
 |---|---|
 | 任务一直 `queued` 且 `waiting_gpu=true` | 另一个进程持有 `/tmp/p15_gpu.lock`（`ps aux \| grep flock`）。等待或取消。 |
 | `ModuleNotFoundError: rclpy`（ingest 阶段） | 需要 ROS 2 环境：用 `scripts/p15_console.sh` 启动（它 source `scripts/env.sh`），或手动 source 后再启动服务器。 |
-| 融合阶段显存不足 / `CUDA error` | 日志里 `gpu` 源 ERROR。降低 `gpu_budget_mib`、或用 `fusion_mode=blocks/auto`；共享 GPU 上其他用户占用会让自动预算变小。体素不会被自动放大：放不下时任务以 `voxel_budget` 失败，失败对象里有建议。 |
+| 融合阶段显存不足 / `CUDA error: out of memory` | 日志里 `gpu` 源 ERROR。`fusion_mode=auto` 会自动改用分块并缩小预算重试（最多 2 次，见 `fusion_path.attempts`，体素不变）；仍失败 → `failure.code=gpu_oom`。显式 `monolithic`/`blocks` 不重试：降低 `gpu_budget_mib`、改用 `auto`、结束占用 GPU 的其他进程。体素不会被自动放大：预测放不下时以 `voxel_budget` 失败，失败对象里有建议。 |
 | 融合比 P1.4 慢很多 | GPU 被其他进程占用（`/api/resources` 的 `gpu.util_pct`）。 |
 | 层数据一直返回 202 | 网格 LOD 构建中（大网格几十秒）；看 `/api/logs?run=*` 或服务器 stdout。失败时返回 500 `{error}`，5 s 后可重试。 |
 | 服务器重启后任务显示 `failed: interrupted` | 预期行为：任务的子进程在重启时被终止，需重新提交。缓存保留，重跑会很快。 |
@@ -287,7 +298,7 @@ header：
 
 ## 12. 测试
 
-`tests/test_p15_backend.py`、`tests/test_p16_backend.py`（本地，不提交；后者覆盖模式预设、core/post 状态机、post 取消、失败对象、精确拾取（合成平面/盒子与真实 scale_test 网格）、测量字段、诚实体素/fusion_path）：合成 run 目录 + 假流水线覆盖参数校验、容器往返、路径穿越/跨站、测量 CRUD、各导出格式、任务生命周期/排队/取消/重启、日志总线；`-m slow` 的真实测试经 GPU flock 在 scale_test 上跑完整流水线并与 P1.4 `fuse_report.json` 对比。
+`tests/test_p15_backend.py`、`tests/test_p16_backend.py`、`tests/test_p17_backend.py`（本地，不提交；P1.7：统一 GPU 峰值/模型覆盖已知全部实测（含留一法）、OOM 检测与 auto 重试（桩）、故障注入钩子、LOD 误差措辞字段、accuracy 稳定形状、`/api/app`、`/api/ui/tokens`、embed；`slow` = 真实 wall_test 故障注入重试）；p16 覆盖模式预设、core/post 状态机、post 取消、失败对象、精确拾取（合成平面/盒子与真实 scale_test 网格）、测量字段、诚实体素/fusion_path）：合成 run 目录 + 假流水线覆盖参数校验、容器往返、路径穿越/跨站、测量 CRUD、各导出格式、任务生命周期/排队/取消/重启、日志总线；`-m slow` 的真实测试经 GPU flock 在 scale_test 上跑完整流水线并与 P1.4 `fuse_report.json` 对比。
 
 ```bash
 .venv/bin/python -m pytest tests/test_p15_backend.py -m "not slow" -q
@@ -313,3 +324,9 @@ header：
 | 效果 | `--shadow-1/2`、`--blur`、`--t-fast 120ms`、`--t-med 220ms` |
 
 令牌以 `theme.css` 为准（本表只是快照，变更时同步）。
+
+### 13.1 程序化接口（P1.7）
+
+* `GET /api/app` → `{name:"insight-mapping-console", version, baseline:"V0.1", api_version:"1.7", capabilities[], paths:{data_dir, sessions_root}, ui:{tokens_url:"/api/ui/tokens", contract_version:"1.0", embed:{query:"embed=1", …}}, gpu_peak_definition}`。`version` 来自 `mapping/VERSION`（`0.1.x`，基线标签 V0.1；发布时改这一个文件）。采集端用它做版本/路径/能力探测（`capabilities` 只增不减）。
+* `GET /api/ui/tokens` → 从 `web/theme.css` 的 `:root` 解析出的设计令牌 JSON：`tokens`（`{"--accent": "#45b3ff", …}`，当前 49 个）、`groups`（surface/text/accent/state/domain/spacing/radius/type/elevation/motion）、`css`（可直接注入 `<style>` 的 `:root{…}`）、`sha256`（前 16 位，用于缓存失效）、`contract_version`（令牌改名/删除时递增；新增不递增）。采集端不必复制 CSS：启动时取一次并注入即可。
+* **嵌入约定**：控制台读取查询参数 `?embed=1`：隐藏顶栏（`<html class="embed">`，`#topbar{display:none}`，左右面板上移到 8 px），其余功能不变；采集端用 `<iframe src="http://127.0.0.1:8765/?embed=1">` 内嵌。实现仅在 `web/index.html`（一段内联脚本 + 一条样式），不影响 JS 代码。

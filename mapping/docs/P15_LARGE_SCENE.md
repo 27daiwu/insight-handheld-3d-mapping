@@ -55,24 +55,61 @@ for unit in units (按首帧时间排序):
 
 ## 3. 显存模型与规划（`budget.py`）
 
-实测（RTX 4090，Open3D 0.20.0 CUDA，`bt_membench`，NVML 按进程计量）：
+**统一单位（P1.7）**：本节所有数字 —— 预测、`budget_mib`/`gpu_budget_mib`、`Plan.predicted_peak_mib`、`auto_budget_mib`、报告里的 `gpu_peak_mib` —— 都是同一个量：**GPU 峰值 = 作业进程（树）nvidia-smi/NVML 按进程显存 `used_memory` 随时间的最大值**，含 CUDA context 与 Open3D 缓存池（`p15/gpupeak.py`）。融合代码自己的计量（p14 每 50 帧采样；p15 `GpuMeter` 从规划之后开始）只作次要字段 `gpu_peak_self_mib`，P1.6 的“预测偏低”正是把两种口径混用造成的（见 3.4）。
+
+实测（RTX 4090，Open3D 0.20.0 CUDA，`bt_membench` + P1.7 重拟合）：
 
 | 项 | 值 |
 |---|---|
-| CUDA context（空） | 460 MiB；跑过 cuBLAS / marching cubes 后稳态约 0.55–1.1 GiB |
+| CUDA context（空 / 稳态） | 460 MiB / ≈ 556 MiB（跑过 cuBLAS、marching cubes 之后）；失败后释放缓存池剩 ≈ 474 MiB |
 | `VoxelBlockGrid`（tsdf, weight, color×3, cw；8³） | 每个哈希槽 12 361 B + 16 MiB（容量决定，不是活动块数） |
 | 哈希扩容 | 容量翻倍，峰值 ≈ 3× 旧容量；`plan` 用 dry pass 的精确块数预分配 → 不扩容 |
-| 积分临时缓冲 | 每帧 k 块：k≤1500 约 0.30 MiB/块（含分配器碎片），更大的片约 0.36 MiB/块；p14 不分片约 0.33 MiB/块 |
+| 积分临时缓冲（分块） | 每帧 k 块：k≤1500 约 0.30 MiB/块（含分配器碎片），更大的片约 0.36 MiB/块 |
 | 提取临时缓冲 | 网格 7.6–10 KB / 存活块；点云 ≈ 0–0.75 KB / 存活块 |
 | 剪枝存活率 | 0.41–0.68（取 0.5） |
 | 分配器 | Open3D 缓存分配器不自动归还；单元之间 `gc.collect()` + `release_cache()`，没有逐单元增长 |
 
+### 3.1a 分块（单元）模型
+
 ```
-peak(unit) = ctx + cap·block_bytes + max( safety·integrate(k), safety·keep·blocks·mesh_bytes )
+peak(unit) = unit_pad · ( ctx + cap·block_bytes + max( integrate(k), keep·blocks·mesh_bytes ) )      unit_pad = 1.05
 cap = 1.04·active_blocks + 2000
 ```
 
-`plan()` 以 `budget_mib · (1 - headroom)`（默认 5 %）为目标，二分得到允许的最大 region 块数（上限 `max_region_blocks`=150 000：Open3D CUDA marching cubes 在约 5×10⁵ 块失败，p14 在 20 万块分片），再切分。预算低于“CUDA context + 一帧积分临时缓冲”时 `Plan.warnings` 报警；体素**永远不变**（`allow_coarser_voxel` 只在报告中写出最后手段的说明，不会自动执行）。
+`plan()` 以 `budget_mib`（P1.7：`headroom` 默认 0，安全边际在 `unit_pad`）为目标，二分得到允许的最大 region 块数（上限 `max_region_blocks`=150 000：Open3D CUDA marching cubes 在约 5×10⁵ 块失败，p14 在 20 万块分片），再切分；`Plan.predicted_peak_mib` 还含规划阶段（`plan_phase_mib` ≈ ctx + 0.001·N MiB）。预算低于“CUDA context + 一帧积分临时缓冲”时 `Plan.warnings` 报警；体素**永远不变**（`allow_coarser_voxel` 只在报告中写出最后手段的说明，不会自动执行）。
+
+### 3.1b 单体模型（P1.7 重新拟合）
+
+P1.4 `fuse_session` 的积分临时缓冲被缓存池长期占用、提取时再叠加子网格，实测峰值不是单帧最大块数的函数（wall_test 与 scale_test 同一相机、同一块数却相差 2–3 倍：池的碎片取决于帧序列的块数变化），所以用**每帧平均块数 f̄**（决策 dry pass 即可得到）与场景块数 N：
+
+```
+peak(mono) = 1.10 · ( ctx + grid(1.2·N + 2000) + 0.3264·f̄ + 0.01464·N )         ctx = 556 MiB
+```
+
+系数由 12 个实测点（3 个小会话 × 多个体素 + room_loop 17.6 GB）的 **LP 包络**得到（约束：预测 ≥ 实测，目标：总过预测最小），再乘 `mono_margin=1.10`。**安全规则**：已知全部测量上 predicted ≥ measured；留一法（每次去掉一个点重新拟合）最坏欠预测 −8.0 %，1.10 的边际使所有留一预测也 ≥ 实测（`tests/test_p17_backend.py`）。
+
+### 3.4 预测 vs 实测（per-pid GPU 峰值，MiB）
+
+`budget.fit_report()` / `budget.MONO_MEASUREMENTS` 保存了证据表；下表为 P1.7 实测（`work/p17/reports/M/measure/*`，本地不提交），“旧”= P1.5/P1.6 模型（单体用采样的每帧最大块数）：
+
+| 场景（体素） | 路径 | 实测 | 旧预测（误差） | 新预测（误差） |
+|---|---|---|---|---|
+| wall_test 20 mm | 单体 | 570 | 891 (+56 %) | 822 (+44 %) |
+| wall_test 15 mm | 单体 | 666 | 1153 (+73 %) | 983 (+48 %) |
+| wall_test 10 mm | 单体 | 954 | 2053 (+115 %) | 1550 (+62 %) |
+| wall_test 7 mm | 单体 | 1690 | 3860 (+128 %) | 2671 (+58 %) |
+| wall_test 5 mm | 单体 | 3290 | 7204 (+119 %) | 4894 (+49 %) |
+| scale_test 20 mm | 单体 | 1562 | 2008 (+29 %) | 1851 (+19 %) |
+| scale_test 15 mm | 单体 | 2714 | 3240 (+19 %) | 2990 (+10 %) |
+| scale_test 12.5 mm | 单体 | 3482 | 4634 (+33 %) | 4246 (+22 %) |
+| scale_test 10 mm | 单体 | 5562 | 2328（P1.6 报告，**−58 %**，该次 `frame_blocks_max` 缺失）/ 7278 (+31 %)（补上块数后） | 6693 (+20 %) |
+| test_object_pc 15 mm | 单体 | 1402 | 1940 (+38 %) | 1589 (+13 %) |
+| test_object_pc 10 mm | 单体 | 2810 | 3950 (+41 %) | 3096 (+10 %) |
+| room_loop 10 mm（P1.4 单体） | 单体 | 17626 | 20108 (+14 %) | 21831 (+24 %) |
+
+分块路径（单元模型；“旧”= 未加 `unit_pad`、含 p14 规划 pass 的 P1.6 实测）见 `work/p17/reports/M/REPORT.md` 的第二张表；room_loop 分块 per-pid 实测：旧 4940（含 p14 `plan_allocation` 决策 pass 的哈希扩容峰值，预测 3406 → **−31 %**）→ 新 3046（决策 pass 改为 HashSet 轻量 dry pass，预测 3406，+11.8 %）。
+
+结论：P1.6 的“单体预测偏低”是 **fb_max 缺失 + 口径混用**，不是模型系数问题：补上块数后旧模型已偏保守；新模型把过预测从最高 +128 % 压到 ≤ +62 %（平面特写会话的碎片行为不同，包络模型保持保守）。仍然保守（过预测）的方向是安全的：auto 路径只会多走分块（体素不变，时间约 1.7–2.5×）。
 
 ### 3.1 用法
 
@@ -125,5 +162,5 @@ p = budget.plan(src, cfg, budget_mib); print(p.summary())
 * 提取要求一个 unit 的 region 块数 ≤ 约 20 万（Open3D CUDA marching cubes 限制），所以 `max_region_blocks` 不能随预算无限放大。
 * 轨迹漂移/回环闭合误差是轨迹问题，不是 TSDF 问题；分块融合不改变它。
 * 帧缓存约 2 MB/帧磁盘（room_loop 3.3 GiB）；dry pass 在主机保存全部活动块键（16 B/块），千万级块的场景需要数百 MB 主机内存。
-* 预测峰值与实测的偏差在 −4 … +19 %（预测偏高居多；`headroom`=5 % 之外还应给共享 GPU 留余量）；换 GPU 或 Open3D 版本后需用 `bt_membench` 重新标定。
+* 预测峰值与实测的偏差见 §3.4（P1.7：分块 `unit_pad`=1.05 后全部已知实测 predicted ≥ measured；单体 +10 … +62 %，room_loop +24 %）；共享 GPU 上还应给其他用户留余量；换 GPU 或 Open3D 版本后需用 `bt_membench` / `work/p17/reports/M/run_measure.sh` 重新标定并更新 `MONO_MEASUREMENTS`。
 * 预算低于 ≈ 1.2 GiB（CUDA context + 一帧积分临时缓冲）时无法满足，`Plan.warnings` 会报警。

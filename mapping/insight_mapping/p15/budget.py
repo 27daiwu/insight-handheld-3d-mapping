@@ -1,18 +1,28 @@
-"""P1.5 C — GPU memory model, budget planner and spatial partition for block-wise TSDF fusion.
+"""P1.5 C / P1.7 M — GPU memory model, budget planner and spatial partition for block-wise TSDF fusion.
 
-Memory model (measured on RTX 4090 / Open3D 0.20 CUDA, see ``bt_membench`` and docs/P15_LARGE_SCENE.md)::
+UNIT (P1.7): every number here — predictions, ``budget_mib``, ``Plan.predicted_peak_mib``, ``auto_budget_mib`` — is the unified *GPU peak*
+(p15.gpupeak): max over time of the nvidia-smi/NVML per-pid ``used_memory`` of the job process (tree) = CUDA context + allocator pool + live tensors.
 
-    peak(unit) = ctx + cap * block_bytes + max( integrate_transient, extract_transient )
+Block-wise (unit) model, measured on RTX 4090 / Open3D 0.20 CUDA (``bt_membench`` + the P1.7 refit, docs/P15_LARGE_SCENE.md §3)::
 
-    ctx                 CUDA context + kernels held by the process (~0.46 GiB)
+    peak(unit) = unit_pad * ( ctx + cap * block_bytes + max( integrate_transient, extract_transient ) )
+
+    ctx                 CUDA context + kernels held by the process (~0.56 GiB steady state)
     cap * block_bytes   VoxelBlockGrid with `cap` hash-map slots; every slot owns 8^3 voxels x (tsdf, weight, colour x3, cw)
                         = 12288 B + ~1 % hash-map overhead, allocated at construction (capacity, NOT active blocks)
     integrate_transient per-call temporaries of WeightedTSDF.integrate ~ c_int * (blocks touched by ONE frame inside the unit)
     extract_transient   marching cubes / point extraction temporaries ~ c_pcd|c_mesh * (blocks that survive pruning)
 
+Monolithic (P1.4 ``fuse_session``) model (P1.7 refit against per-pid peaks; the caching allocator never returns the integrate temporaries)::
+
+    peak(mono) = mono_margin * ( ctx + grid(1.2 N + 2000) + a * f_mean + b * N )        N = blocks of the scene, f_mean = mean blocks per frame
+
 A hash-map growth (activating more blocks than ``cap``) briefly needs old + new (= 3 x old capacity): ``plan`` therefore
-pre-sizes ``cap`` from an exact dry pass (never grows).  The Open3D CUDA caching allocator never returns memory to the
-driver by itself, so the pipeline calls ``release_cache`` between phases and units; the model assumes that.
+pre-sizes ``cap`` from an exact dry pass (never grows).  The Open3D CUDA caching allocator never returns memory to the driver by itself, so
+the block pipeline calls ``release_cache`` between phases and units; the model assumes that.
+
+Safety rule: ``unit_pad`` / ``mono_margin`` are chosen so that predicted >= measured for EVERY known measurement (and for every leave-one-out
+refit of the monolithic model); see ``fit_report()`` and docs/P15_LARGE_SCENE.md for the prediction-error table.
 
 Public API
 ----------
@@ -71,6 +81,13 @@ class MemModel:
     cap_slack: float = 1.04                     # hash capacity = active * slack + 2000
     safety: float = 1.10
     alloc_cache_extra: float = 0.0              # extra fraction for allocator fragmentation (measured ~0 with release_cache)
+    unit_pad: float = 1.05                      # P1.7 safety margin on the block (unit) prediction: the worst measured under-prediction was -4 % (scale_test, 1.2 GiB budget)
+    # P1.7 monolithic refit (12 per-pid measurements, LP envelope pred >= measured, then x mono_margin; see fit_report())
+    mono_a_fmean: float = 0.3264                # MiB per (mean blocks touched by one frame): pooled, never-released integrate temporaries
+    mono_b_blocks: float = 0.01464              # MiB per scene block: extraction sub-grids + marching cubes + pool growth with scene size
+    mono_margin: float = 1.10                   # leave-one-out worst under-prediction -8 % -> x1.10 (all LOO predictions >= measured)
+    plan_base_mib: float = 0.0                  # decision / dry pass above ctx: measured 460-556 MiB total (the key set lives in ~16 B/block)
+    plan_mib_per_block: float = 0.001
     measured: dict = field(default_factory=dict)
 
     def grid_mib(self, cap):
@@ -97,19 +114,19 @@ class MemModel:
     def predict_unit(self, active_blocks, frame_blocks_max, mesh=True, chunk=None):
         cap = self.capacity_for(active_blocks)
         return max(self.phase_integrate(cap, min(frame_blocks_max, active_blocks), chunk), self.phase_extract(cap, active_blocks, mesh)) \
-            * (1 + self.alloc_cache_extra)
+            * (1 + self.alloc_cache_extra) * self.unit_pad
 
-    def predict_monolithic(self, active_blocks, frame_blocks_max, mesh=True):
-        """P1.4 ``fuse_session`` path: ONE grid with capacity 1.2 x blocks (plan_allocation), unsliced integrate whose cached
-        temporaries stay reserved (no release_cache until the end), then prune + extraction from sub-grids
-        (``WeightedTSDF._extract``: slabs of <= 160k blocks copied into new grids) on top of the full grid."""
+    def plan_phase_mib(self, n_blocks):
+        """Peak of the planning / decision dry pass (a hash set of block keys; no voxel data)."""
+        return self.ctx_mib + self.plan_base_mib + self.plan_mib_per_block * n_blocks
+
+    def predict_monolithic(self, active_blocks, frame_blocks_mean, mesh=True):
+        """P1.4 ``fuse_session`` path (ONE grid, capacity 1.2 x blocks, unsliced integrate whose cached temporaries stay reserved; extraction
+        from slab sub-grids on top).  P1.7 refit: ``peak = margin * (ctx + grid + a * f_mean + b * N)`` with ``f_mean`` = mean number of blocks one
+        frame touches (the per-frame temporaries pool; scale_test 0.35 MiB/block-of-f_mean, wall_test 0.14-0.26) and ``N`` = scene blocks."""
         cap = int(active_blocks * 1.2) + 2000
-        integ = self.ctx_mib + self.grid_mib(cap) + self.safety * self.int_transient_mib(min(frame_blocks_max, active_blocks), False)
-        kept = active_blocks * self.keep_frac
-        slab = min(kept, 160000.0)
-        sub = self.grid_mib(self.capacity_for(slab)) * (2 if kept > 160000 else 1)       # slab sub-grid(s) (+ cached copies)
-        ext = integ + sub + self.safety * slab * (self.mesh_bytes_per_block if mesh else self.pcd_bytes_per_block) / 2 ** 20
-        return ext
+        raw = self.ctx_mib + self.grid_mib(cap) + self.mono_a_fmean * frame_blocks_mean + self.mono_b_blocks * active_blocks
+        return raw * self.mono_margin
 
     def to_json(self):
         return asdict(self)
@@ -324,7 +341,7 @@ def assign_frames(dp: DryPass, units_boxes, m):
 
 def plan(frames, cfg, budget_mib: float, dp: DryPass | None = None, block_size_m: float | None = None, margin: int | None = None,
          model: MemModel | None = None, max_edge_m: float | None = None, mesh: bool = True, every: int = 1,
-         allow_coarser_voxel: bool = False, headroom: float = 0.05, int_chunk_blocks: int | None = None, max_region_blocks: int = 150000, progress=lambda f, m="": None) -> Plan:
+         allow_coarser_voxel: bool = False, headroom: float = 0.0, pre_phase_mib: float = 0.0, int_chunk_blocks: int | None = None, max_region_blocks: int = 150000, progress=lambda f, m="": None) -> Plan:
     """Plan block-wise fusion of ``frames`` (a frame source, see bt_frames) under a GPU budget (MiB, process-total incl. CUDA context).
 
     Chooses the unit partition (kd split by activated blocks, or a regular grid of ``block_size_m``), hash capacity per unit and the
@@ -334,7 +351,7 @@ def plan(frames, cfg, budget_mib: float, dp: DryPass | None = None, block_size_m
     dp = dp or dry_pass(frames, cfg, every=every, progress=progress)
     warnings = []
     user_budget = float(budget_mib)
-    budget_mib = user_budget * (1.0 - headroom)       # planner target: measured peaks scatter a few % around the model
+    budget_mib = user_budget * (1.0 - headroom)       # planner target (P1.7: the margin lives in model.unit_pad, headroom defaults to 0)
     fb_max = int(dp.frame_blocks.max()) if len(dp.frame_blocks) else 0
     chunk = int_chunk_blocks if int_chunk_blocks is not None else (3000 if budget_mib >= 4500 else 1500)
     # largest region (blocks) whose predicted peak fits the budget (Open3D CUDA marching cubes also fails above ~5e5 blocks)
@@ -357,14 +374,15 @@ def plan(frames, cfg, budget_mib: float, dp: DryPass | None = None, block_size_m
         cap = model.capacity_for(nr)
         pi = model.phase_integrate(cap, min(fbm, nr), chunk); pe = model.phase_extract(cap, nr, mesh)
         units.append(Unit(idx=i, lo=tuple(int(v) for v in lo), hi=tuple(int(v) for v in hi), margin=m, core_blocks=nc, region_blocks=nr,
-                          frames=fr, frame_blocks_max=fbm, capacity=cap, int_chunk_blocks=chunk, predicted_mib=max(pi, pe) * (1 + model.alloc_cache_extra),
+                          frames=fr, frame_blocks_max=fbm, capacity=cap, int_chunk_blocks=chunk, predicted_mib=max(pi, pe) * (1 + model.alloc_cache_extra) * model.unit_pad,
                           predicted_integrate_mib=pi, predicted_extract_mib=pe))
     # order: time order of the first frame touching the unit (frames are time ordered -> small active window), then x/y/z
     units.sort(key=lambda u: (int(u.frames[0]) if u.frames is not None and len(u.frames) else 1 << 30, u.lo))
     for i, u in enumerate(units):
         u.idx = i
-    peak = max((u.predicted_mib for u in units), default=model.ctx_mib)
-    mono = model.predict_monolithic(dp.n_blocks, fb_max, mesh)
+    peak = max([u.predicted_mib for u in units] + [float(pre_phase_mib), model.plan_phase_mib(dp.n_blocks)], default=model.ctx_mib)
+    fm = float(dp.frame_blocks[dp.frame_blocks > 0].mean()) if (dp.frame_blocks > 0).any() else 0.0
+    mono = model.predict_monolithic(dp.n_blocks, fm, mesh)
     mono_cap = model.capacity_for(int(dp.n_blocks))
     mono_rehash_free = mono
     voxel = cfg.voxel
@@ -387,18 +405,41 @@ def should_use_blocks(frames, cfg, budget_mib: float, dp: DryPass | None = None,
     Returns (use_blocks, info) with info = {monolithic_mib, budget_mib, total_blocks, dry_pass_s, dry_pass (reusable)}."""
     model = model or DEFAULT_MODEL
     dp = dp or dry_pass(frames, cfg, every=every)
-    fb_max = int(dp.frame_blocks.max()) if len(dp.frame_blocks) else 0
-    # monolithic p14 path: grid + prune/extract with a chunked fallback; its measured peak is dominated by the full
-    # pre-prune capacity plus the extraction of the surviving blocks (P1.4: 17.6 GiB for room_loop)
-    mono = model.predict_monolithic(dp.n_blocks, fb_max, mesh)
+    fm = float(dp.frame_blocks[dp.frame_blocks > 0].mean()) if (dp.frame_blocks > 0).any() else 0.0
+    # monolithic p14 path (P1.7 refit, per-pid peak): grid + pooled integrate temporaries (~ mean blocks per frame) + extraction (~ scene blocks)
+    mono = model.predict_monolithic(dp.n_blocks, fm, mesh)
     return mono > budget_mib, {"monolithic_mib": mono, "budget_mib": budget_mib, "total_blocks": dp.n_blocks,
                                "dry_pass_s": dp.seconds, "dry_pass": dp}
 
 
-def auto_budget_mib(reserve_mib=1500.0, cap_mib=12000.0, floor_mib=2500.0) -> float:
-    """Block-fusion budget from the currently free GPU memory (never above cap_mib = 12 GiB)."""
+def auto_budget_mib(reserve_mib=2000.0, cap_mib=10000.0, floor_mib=3000.0) -> float:
+    """Default ``gpu_budget_mib`` from the currently free GPU memory (P1.7: the budget is a limit on the unified per-pid GPU peak, so only a
+    reserve for other users' growth is subtracted; capped at 10000 MiB — the shared-GPU rule is 12 GB)."""
     from .bt_gpu import free_gpu_mib
     f = free_gpu_mib()
     if f is None:
         return 6000.0
     return float(max(floor_mib, min(cap_mib, f - reserve_mib)))
+
+
+# ------------------------------------------------------------------------------------------------ refit evidence
+# (tag, session, voxel_m, N blocks (p14 plan: every 2nd frame, x1.1), f_mean blocks/frame, measured per-pid GPU peak MiB of the whole fusion stage)
+MONO_MEASUREMENTS = [
+    ("w20", "wall_test", 0.02, 1076, 358.0, 570.0), ("w15", "wall_test", 0.015, 2228, 705.0, 666.0), ("w10", "wall_test", 0.01, 6540, 1902.0, 954.0),
+    ("w07", "wall_test", 0.007, 17529, 4057.0, 1690.0), ("w05", "wall_test", 0.005, 44779, 7844.0, 3290.0),
+    ("s20", "scale_test", 0.02, 10498, 2392.0, 1562.0), ("s15", "scale_test", 0.015, 22446, 4511.0, 2714.0),
+    ("s12.5", "scale_test", 0.0125, 36408, 6777.0, 3482.0), ("s10", "scale_test", 0.01, 66195, 10966.0, 5562.0),
+    ("t15", "test_object_pc", 0.015, 21725, 674.0, 1402.0), ("t10", "test_object_pc", 0.01, 58356, 1638.0, 2810.0),
+    ("room10", "room_loop", 0.01, 571732, 8543.0, 17626.0)]
+
+
+def fit_report(model: "MemModel | None" = None) -> list:
+    """Prediction vs measured table of the monolithic model for the P1.7 evidence set (old = P1.5 model, new = current)."""
+    model = model or DEFAULT_MODEL
+    old = MemModel()
+    rows = []
+    for tag, sess, v, n, fm, y in MONO_MEASUREMENTS:
+        new = model.predict_monolithic(n, fm)
+        rows.append({"tag": tag, "session": sess, "voxel_m": v, "blocks": n, "frame_blocks_mean": fm, "measured_mib": y,
+                     "predicted_mib": round(new, 1), "error_pct": round(100 * (new - y) / y, 1)})
+    return rows

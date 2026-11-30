@@ -300,15 +300,18 @@ BOUNDS_HOOK = None        # set by the server: callable(run_dir, cache_dir) that
 
 
 def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
-    """GET /api/runs/<run>/layers payload.  Variants carry `display_error_bound_m` (distance a click on the display LOD can be from the ORIGINAL
-    geometry; points: scalar per lodN variant; mesh: {lod: metres}); null while not yet computed (computed lazily and cached in viewer_cache)."""
+    """GET /api/runs/<run>/layers payload.  Variants carry `display_error_bound_m` = SAMPLED MAXIMUM distance (+ quantisation) between the display LOD and the
+    ORIGINAL geometry (an estimate, not a guaranteed upper bound; legacy field name kept) with `display_error_p99_m`, `display_error_max_m`, `bound_kind`,
+    `bound_samples`; points: scalar per lodN variant; mesh: {lod: metres}; null while not yet computed (computed lazily and cached in viewer_cache).
+    `display_error_note` (layer-level `bound_note`) states the exact definition."""
     layers, bbox = [], None
     try:
         from . import pick
         bnd = pick.bounds_for(run_dir, cache_dir)
+        bdt = pick.bounds_detail(run_dir, cache_dir)
         if bnd["missing"] and BOUNDS_HOOK is not None: BOUNDS_HOOK(run_dir, cache_dir)
     except Exception:
-        bnd = {"points": {}, "mesh": {}, "missing": False}
+        bnd = {"points": {}, "mesh": {}, "missing": False}; bdt = {"points": {}, "mesh": {}}
     pf = points_file(run_dir)
     if pf:
         c = plyio.counts(pf); bbox = bbox_cached(cache_dir, pf)
@@ -317,8 +320,11 @@ def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
         for lod, cap in POINT_LOD.items():
             vs.append({"id": f"lod{lod}", "points": min(n, cap), "lod_of": "original", "bytes": None,
                        "note": "display LOD (random uniform subsample)" if n > cap else "all points", "display_error_bound_m": bnd["points"].get(lod)})
-        vs[0]["display_error_bound_m"] = 0.0
-        layers.append({"id": "points", "variants": vs, "default_lod": 0})
+        vs[0]["display_error_bound_m"] = 0.0; vs[0]["bound_kind"] = "exact"; vs[0]["display_error_p99_m"] = 0.0; vs[0]["display_error_max_m"] = 0.0
+        for v in vs[1:]:
+            r = bdt["points"].get(int(v["id"][3:]))
+            if r: v.update(display_error_p99_m=r["display_error_p99_m"], display_error_max_m=r["display_error_max_m"], bound_kind=r["bound_kind"], bound_samples=r["bound_samples"])
+        layers.append({"id": "points", "variants": vs, "default_lod": 0, "bound_note": pick.BOUND_NOTE})
     mv = mesh_variants(run_dir)
     if mv:
         vs = []
@@ -329,10 +335,15 @@ def layer_manifest(run_dir: Path, cache_dir: Path) -> dict:
             elif vid == "clean": d["note"] = "post-processed (mesh_clean.ply)"; d["lod_of"] = "original"
             else: d["lod_of"] = "clean" if "clean" in mv else "original"; d["note"] = f"{p.name}"
             d["display_error_bound_m"] = {str(k): v for k, v in (bnd["mesh"].get(vid) or {}).items()}
+            rr = bdt["mesh"].get(vid) or {}
+            d["display_error_p99_m"] = {str(k): r["display_error_p99_m"] for k, r in rr.items()}
+            d["display_error_max_m"] = {str(k): r["display_error_max_m"] for k, r in rr.items()}
+            d["bound_kind"] = {str(k): r["bound_kind"] for k, r in rr.items()}
+            d["bound_samples"] = {str(k): r["bound_samples"] for k, r in rr.items()}
             vs.append(d)
         base = c0 = plyio.counts(mv[next(iter(mv))])["faces"]
         layers.append({"id": "mesh", "variants": vs, "default_variant": "clean" if "clean" in mv else "original", "default_lod": 0,
-                       "display_lods": [{"lod": l, "max_triangles": t} for l, t in MESH_LOD.items()]})
+                       "display_lods": [{"lod": l, "max_triangles": t} for l, t in MESH_LOD.items()], "bound_note": pick.BOUND_NOTE})
         if bbox is None:
             bbox = bbox_cached(cache_dir, next(iter(mv.values())))
     if (run_dir / "trajectory.csv").exists():

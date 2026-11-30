@@ -347,9 +347,35 @@ def _save_bounds(cache_dir: Path, d: dict):
     tmp.write_text(json.dumps(d, indent=1)); os.replace(tmp, p)
 
 
+BOUND_KIND_SAMPLED_MAX = "sampled_max_plus_quant"       # max over BOUND_SAMPLES random samples + position quantisation: an ESTIMATE of the maximum, not a guarantee
+BOUND_KIND_EXACT_QUANT = "exact_points_quant_only"      # every original point is displayed: only the 16-bit position quantisation remains
+BOUND_KIND_EXACT = "exact"                              # the original geometry itself
+BOUND_NOTE = ("display_error_bound_m = largest observed distance (n random samples, see bound_samples) between the displayed LOD and the ORIGINAL geometry "
+              "+ half a 16-bit quantisation step. It is a sampled MAXIMUM (an estimate: one more random sample exceeds it with probability 1/(n+1), but small local worst spots can be missed), "
+              "NOT a mathematically guaranteed upper bound; display_error_p99_m is the 99th percentile (1 % of samples are worse). "
+              "Mesh LODs: distance from points on the LOD surface to the original mesh. Point LODs: distance from original points to the nearest displayed point (subsampling spacing). "
+              "A measurement taken on the original geometry (pick_source original_*) does not inherit this error.")
+
+
+def _describe(d: dict) -> dict:
+    """Add the P1.7 statistic labels to a cached bound record (also for records written before P1.7)."""
+    d = dict(d)
+    n = int(d.get("samples") or 0)
+    q = float(d.get("quant_m") or 0.0)
+    if "bound_kind" not in d:
+        d["bound_kind"] = BOUND_KIND_EXACT_QUANT if n == 0 and d.get("kind") == "points" else BOUND_KIND_SAMPLED_MAX
+    d["bound_samples"] = n
+    d["display_error_max_m"] = float(d.get("max_m", 0.0)) + q
+    d.setdefault("display_error_p99_m", float(d.get("p99_m", 0.0)) + q)
+    d["bound_is_guaranteed"] = False if d["bound_kind"] == BOUND_KIND_SAMPLED_MAX else d["bound_kind"] == BOUND_KIND_EXACT
+    d["bound_confidence"] = (f"n={n} random samples: a further random sample exceeds the maximum with probability 1/(n+1) = {100.0 / (n + 1):.4f} %" if n else None)
+    return d
+
+
 def mesh_container_bound(scene: MeshScene, container: Path, n=BOUND_SAMPLES) -> dict:
     """Display error of a mesh LOD container vs the ORIGINAL mesh: distance of n random points on the LOD's triangles to the original surface
-    (RaycastingScene, float32) + the container's 16-bit position quantisation."""
+    (RaycastingScene, float32) + the container's 16-bit position quantisation.  ``display_error_bound_m`` = sampled MAX + quantisation
+    (an estimate, ``bound_kind``), ``display_error_p99_m`` = p99 + quantisation."""
     import open3d.core as o3c
     c = assets.parse_container(container)
     pos, idx = c["pos"], c["idx"].astype(np.int64)
@@ -359,9 +385,10 @@ def mesh_container_bound(scene: MeshScene, container: Path, n=BOUND_SAMPLES) -> 
     p = w[:, :1] * pos[idx[t, 0]] + w[:, 1:2] * pos[idx[t, 1]] + w[:, 2:] * pos[idx[t, 2]]
     d = scene.scene.compute_distance(o3c.Tensor(p.astype(np.float32))).numpy().astype(np.float64)
     q = _quant_err(c["header"]["bbox"])
-    return {"kind": "mesh", "samples": int(len(t)), "max_m": float(d.max()) if len(d) else 0.0, "p99_m": float(np.percentile(d, 99)) if len(d) else 0.0,
-            "mean_m": float(d.mean()) if len(d) else 0.0, "quant_m": q, "display_error_bound_m": float((d.max() if len(d) else 0.0) + q),
-            "display_error_p99_m": float((np.percentile(d, 99) if len(d) else 0.0) + q), "basis": "max/p99 distance of LOD-surface samples to the original mesh + position quantisation"}
+    return _describe({"kind": "mesh", "samples": int(len(t)), "max_m": float(d.max()) if len(d) else 0.0, "p99_m": float(np.percentile(d, 99)) if len(d) else 0.0,
+                      "mean_m": float(d.mean()) if len(d) else 0.0, "quant_m": q, "display_error_bound_m": float((d.max() if len(d) else 0.0) + q),
+                      "display_error_p99_m": float((np.percentile(d, 99) if len(d) else 0.0) + q), "bound_kind": BOUND_KIND_SAMPLED_MAX,
+                      "basis": "sampled max / p99 distance of LOD-surface samples to the original mesh + position quantisation"})
 
 
 def points_container_bound(orig_xyz: np.ndarray, container: Path, n=BOUND_SAMPLES) -> dict:
@@ -370,13 +397,14 @@ def points_container_bound(orig_xyz: np.ndarray, container: Path, n=BOUND_SAMPLE
     c = assets.parse_container(container)
     pos = c["pos"]; q = _quant_err(c["header"]["bbox"])
     if len(pos) >= len(orig_xyz):
-        return {"kind": "points", "samples": 0, "max_m": 0.0, "p99_m": 0.0, "quant_m": q, "display_error_bound_m": q, "display_error_p99_m": q, "basis": "all points shown (position quantisation only)"}
+        return _describe({"kind": "points", "samples": 0, "max_m": 0.0, "p99_m": 0.0, "quant_m": q, "display_error_bound_m": q, "display_error_p99_m": q,
+                          "bound_kind": BOUND_KIND_EXACT_QUANT, "basis": "all points shown (position quantisation only)"})
     rng = np.random.default_rng(20261130)
     s = orig_xyz[rng.integers(0, len(orig_xyz), min(n, len(orig_xyz)))]
     d, _ = cKDTree(pos).query(s, k=1)
-    return {"kind": "points", "samples": int(len(s)), "max_m": float(d.max()), "p99_m": float(np.percentile(d, 99)), "quant_m": q,
-            "display_error_bound_m": float(d.max() + q), "display_error_p99_m": float(np.percentile(d, 99) + q),
-            "basis": "max/p99 distance from sampled original points to the nearest displayed point (subsampling spacing) + position quantisation"}
+    return _describe({"kind": "points", "samples": int(len(s)), "max_m": float(d.max()), "p99_m": float(np.percentile(d, 99)), "quant_m": q,
+                      "display_error_bound_m": float(d.max() + q), "display_error_p99_m": float(np.percentile(d, 99) + q), "bound_kind": BOUND_KIND_SAMPLED_MAX,
+                      "basis": "sampled max / p99 distance from original points to the nearest displayed point (subsampling spacing) + position quantisation"})
 
 
 _BOUND_LOCK = threading.Lock()
@@ -426,6 +454,22 @@ def ensure_bounds_async(store: SceneStore, rid: str, run_dir: Path, cache_dir: P
         finally:
             with _BOUND_LOCK: _BOUND_RUNNING.discard(key)
     threading.Thread(target=work, daemon=True, name="p15-lod-bounds").start()
+
+
+def bounds_detail(run_dir: Path, cache_dir: Path) -> dict:
+    """Like bounds_for but with the full statistic record: {'points': {lod: rec}, 'mesh': {variant: {lod: rec}}} (rec = _describe(cached))."""
+    run_dir, cache_dir = Path(run_dir), Path(cache_dir)
+    res = read_bounds(cache_dir); out = {"points": {}, "mesh": {}}
+    pf = assets.points_file(run_dir)
+    if pf:
+        for lod in (0, 1, 2):
+            f = cache_dir / assets.cache_name("points", "original", lod, pf)
+            if f.name in res: out["points"][lod] = _describe(res[f.name])
+    for vid, src in assets.mesh_variants(run_dir).items():
+        for lod in (0, 1, 2):
+            f = cache_dir / assets.cache_name("mesh", vid, lod, src)
+            if f.name in res: out["mesh"].setdefault(vid, {})[lod] = _describe(res[f.name])
+    return out
 
 
 def bounds_for(run_dir: Path, cache_dir: Path) -> dict:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from collections import deque
 
+from . import gpupeak
 from . import monitor as mon_mod
 from .pipeline import CORE_STAGES, EVENT, POST_STAGES, STAGES, SUGGESTIONS, classify_error
 from .runs import atomic_json
@@ -68,10 +69,11 @@ class GpuSampler(threading.Thread):
     def result(self) -> dict:
         d = {"host_peak_rss_mib": round(self.peak_rss, 1) or None, "samples": self.samples}
         if self.seen_pid and self.peak_pid:
-            d.update(gpu_peak_mib=round(self.peak_pid, 1), gpu_peak_source="nvidia-smi per-pid sampling of the job process tree (0.5 s)")
+            d.update(gpu_peak_mib=round(self.peak_pid, 1), gpu_peak_source="job-level " + gpupeak.DEFINITION + " (nvidia-smi, 0.5 s)", gpu_peak_kind="per_pid_tree")
         elif self.peak_total is not None and self.base is not None and self.peak_total - self.base > 50:
             d.update(gpu_peak_mib=round(max(self.peak_total - self.base, 0.0), 1),
-                     gpu_peak_source="nvidia-smi whole-GPU delta (peak used - used at job start; per-pid memory not reported on this host; includes other users' changes)")
+                     gpu_peak_source="nvidia-smi whole-GPU delta (peak used - used at job start; per-pid memory not reported on this host; includes other users' changes)",
+                     gpu_peak_kind="device_delta")
         return d
 OOM_RE = re.compile(r"out of memory|cuda error|cudaerror|CUDA_ERROR|bad_alloc|std::bad_alloc|Cannot allocate memory|MemoryError", re.I)
 
@@ -210,6 +212,7 @@ class JobManager:
     def _public(self, j, with_params=False) -> dict:
         d = {k: j.get(k) for k in ("job_id", "run_id", "dataset", "tag", "kind", "phase", "viewable", "state", "stage", "stages", "progress", "eta_s", "created",
                                     "started", "finished", "error", "failure", "waiting_gpu", "summary", "parent_job")}
+        d["stages"] = [{k: v for k, v in s.items() if not k.startswith("_")} for s in (d.get("stages") or [])]   # no internal timers in the API
         d["mode"] = (j.get("params") or {}).get("mode")
         d["post"] = self._post_of(j)
         d["queue_pos"] = ((self._queue.index(j["job_id"]) + 1) if j["job_id"] in self._queue else
@@ -286,6 +289,8 @@ class JobManager:
             self._kill(jid, grace=1.0)
             if j and j["state"] in ("queued", "running"):
                 j["state"] = "failed"; j["error"] = "interrupted"; j["finished"] = iso()
+                try: j["failure"] = self._failure(j, "interrupted")
+                except Exception: pass
                 try: self._persist(j, force=True)
                 except Exception: pass
 
@@ -451,8 +456,18 @@ class JobManager:
             act = ((rep.get("fusion_path") or {}).get("actual"))
             if act is not None:
                 if res.get("gpu_peak_mib") is not None:
-                    act["gpu_peak_self_mib"] = act.get("gpu_peak_mib")
-                    act["gpu_peak_mib"] = res["gpu_peak_mib"]; act["gpu_peak_source"] = res["gpu_peak_source"]
+                    # ONE definition (p15.gpupeak): the pipeline's 50 ms per-pid sampler (fusion stage) and this job-level 0.5 s sampler measure the
+                    # same quantity; report the larger.  `gpu_peak_self_mib` (the fusion code's own meter) stays a secondary field.
+                    pl = act.get("gpu_peak_mib")
+                    act["gpu_peak_pipeline_mib"] = pl
+                    act["gpu_peak_job_mib"] = res["gpu_peak_mib"]
+                    if act.get("retries"):             # after an OOM retry the job-level peak belongs to the FAILED attempt: keep the path's own peak
+                        act["gpu_peak_stage_job_mib"] = res["gpu_peak_mib"]
+                    elif pl is None or res.get("gpu_peak_kind") == "per_pid_tree" and res["gpu_peak_mib"] > pl:
+                        act["gpu_peak_mib"] = res["gpu_peak_mib"]; act["gpu_peak_source"] = res["gpu_peak_source"]
+                    elif res.get("gpu_peak_kind") == "device_delta" and pl is None:
+                        act["gpu_peak_mib"] = res["gpu_peak_mib"]; act["gpu_peak_source"] = res["gpu_peak_source"]
+                act.setdefault("gpu_peak_definition", gpupeak.DEFINITION)
                 if res.get("host_peak_rss_mib"):
                     act["host_peak_rss_mib"] = max(act.get("host_peak_rss_mib") or 0, res["host_peak_rss_mib"])
                     act["host_peak_rss_source"] = "max(pipeline ru_maxrss, job-tree RSS sampling)"
