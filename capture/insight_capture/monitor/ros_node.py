@@ -27,6 +27,7 @@ from ..config import load_profile
 from ..discovery import TopicInfo, discover
 from ..stats import has_header, parse_header_stamp
 from .live_stats import LatestSlot, TopicLive
+from .validate import validate
 
 PREVIEW_ROLES = ("stereo_left", "stereo_right", "rgb", "depth")
 POLL_S = 1.0               # graph reconcile period while everything expected is subscribed
@@ -38,6 +39,7 @@ BLIND_AFTER_S = 6.0        # ros2 daemon sees the camera, our participant does n
 RESTART_COOLDOWN_S = 30.0
 REBUILD_GUARD_S = 3.0      # new writers appearing on the other topics of the same camera right after a rebuild are the same re-plug
 LATCHED_ROLES = {"tf_static"}
+STATIC_ROLES = {"tf_static", "rgb_info", "stereo_left_info", "stereo_right_info", "depth_info"}   # one valid message is enough; never prove liveness
 SLOT_MAX_AGE_S = 5.0       # preview frame older than this is not served (never show a frozen picture of an unplugged camera)
 
 
@@ -333,6 +335,8 @@ class MonitorNode:
                 lv = self.live.get(topic)
                 if topic not in sel or lv is None or meta["role"] in LATCHED_ROLES:
                     continue
+                if meta["role"] in STATIC_ROLES and lv.count > 0:
+                    continue                      # CameraInfo that has delivered once need not keep publishing: silence is not a QoS problem
                 if lv.count != meta["count"]:
                     meta["count"], meta["progress"] = lv.count, now
                 elif now - meta["progress"] > NO_DATA_REBUILD_S and self._pubcount.get(topic) and meta["qkey"] != ("best_effort", "volatile"):    # already safest: nothing to try
@@ -376,7 +380,7 @@ class MonitorNode:
     def _subscribe(self, topic, typ, role, qkey, gids=frozenset()):
         """Create ONE subscription + fresh live stats (+ slot for preview roles). Called with self._state held."""
         assert topic not in self._subs, f"duplicate subscription to {topic}"
-        live = TopicLive(topic, role, typ, self._nominal(role), self.window_s)
+        live = TopicLive(topic, role, typ, self._nominal(role), self.window_s, static=role in STATIC_ROLES)
         self.live[topic] = live
         self.roles.setdefault(role, {"topic": topic, "type": typ})
         slot = None
@@ -386,9 +390,13 @@ class MonitorNode:
                 slot = self.slots[role] = LatestSlot(self._seq_floor.get(role, 0), SLOT_MAX_AGE_S)
         header = has_header(typ)
 
-        def cb(data, live=live, slot=slot, header=header, role=role):
+        def cb(data, live=live, slot=slot, header=header, role=role, typ=typ):
             try:
                 mono, wall = time.monotonic_ns(), time.time_ns()
+                ok, why = validate(typ, data)
+                if not ok:                                                        # empty / truncated / undecodable: not data, never previewed
+                    live.push_invalid(mono, why)
+                    return
                 stamp = parse_header_stamp(data) if header else None
                 live.push(mono, stamp, len(data), wall)
                 if slot is not None and self.preview_enabled:
@@ -449,7 +457,7 @@ class MonitorNode:
         n = 0
         for t in list(self.live.values()):
             lm = t.last_mono_ns
-            if t.role not in LATCHED_ROLES and lm is not None and (now_m_ns - lm) / 1e9 < SILENT_S:
+            if t.role not in STATIC_ROLES and lm is not None and (now_m_ns - lm) / 1e9 < SILENT_S:
                 n += 1
         return n
 
@@ -458,7 +466,7 @@ class MonitorNode:
             st = "absent"
         elif self._fresh_topics() > 0:
             st = "live"
-        elif any(m for m in self.live.values() if m.count > 0):
+        elif any(m for m in self.live.values() if m.count > 0 and not m.static):
             st = "silent"            # was delivering, nothing for SILENT_S while publishers are still listed (cable pulled / power lost)
         else:
             st = "connecting"
@@ -524,9 +532,9 @@ class MonitorNode:
             s["generation"] = self.generation
             topics.append(s)
         silent = self._cam_state in ("silent", "absent")
-        for s in topics:                                     # a latched topic (/tf_static) keeps its last sample for ever: it must not make an unplugged camera look alive
-            if silent and s["latched"] and s["status"] == "ok":
-                s["status"], s["status_note"] = "stale", "camera silent: latched topic cannot prove liveness"
+        for s in topics:                                     # static topics (tf_static, CameraInfo) keep their last sample: they must not make an unplugged camera look alive
+            if silent and s["static"] and s["status"] == "ok":
+                s["status"], s["status_note"] = "stale", "camera silent: static topic cannot prove liveness"
         order = ["stereo_left", "stereo_right", "rgb", "depth", "imu", "vio", "rgb_info", "stereo_left_info", "stereo_right_info", "tf_static"]
         topics.sort(key=lambda s: (order.index(s["role"]) if s["role"] in order else 99, s["topic"]))
         now = time.monotonic()

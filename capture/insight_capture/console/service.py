@@ -15,6 +15,7 @@ from ..session import BAG, LOG, STATE, active_session, pid_alive, read_json, utc
 from . import CONSOLE_VERSION
 from .jobs import DEFAULTS, PKG_PARENT, JobError, JobStore, cli_argv, validate_record
 from .events import EventLog, Watcher
+from ..monitor import camstate
 from .panel import build_panel, recovery_info
 from .sessions import (parse_utc, LOGS, SID_RE, Roots, console_dir, find_processes, focus_session, inspect_cache, list_sessions, proc_cmdline, public,
                        summarize)
@@ -96,39 +97,31 @@ class ConsoleService:
     def device(self, snap: dict, sess: dict | None) -> dict:
         topics = []
         for t in snap["topics"]:
-            lvl, note = {"ok": "ok", "slow": "warn", "stale": "fail", "no_data": "fail"}.get(t["status"], "warn"), None
+            lvl, note = {"ok": "ok", "slow": "warn", "stale": "fail", "no_data": "fail", "invalid": "fail"}.get(t["status"], "warn"), None
             if t["role"] == "depth" and t["status"] == "slow":
                 hz = t.get("delivered_hz") or 0
                 note = DEPTH_NOTE if 12.0 <= hz <= 14.6 else "Depth 频率低于标称，请结合预检/相机状态判断"
-            if t["role"] == "depth" and t["status"] in ("stale", "no_data"):
-                lvl, note = "warn", "Depth 无数据：相机可能未启用深度流（非必需话题）"
+            if t["role"] == "depth" and t["status"] in ("stale", "no_data", "invalid"):
+                lvl, note = "warn", "Depth 无有效图像：相机可能未启用深度流（已发布但没有数据）"
+            if t["status"] == "invalid":
+                note = f"只收到无效消息（{t.get('invalid_reason')}），不计为数据"
             topics.append({"role": t["role"], "topic": t["topic"], "nominal_hz": t.get("nominal_hz"), "delivered_hz": t.get("delivered_hz"),
                            "recv_rate_hz": t.get("recv_rate_hz"), "count": t["count"], "age_s": t.get("age_s"), "status": t["status"], "level": lvl, "note": note,
-                           "stamp_jitter_ms": t.get("stamp_jitter_ms")})
+                           "stamp_jitter_ms": t.get("stamp_jitter_ms"), "static": bool(t.get("static")), "invalid": t.get("invalid", 0)})
         disc = snap.get("discovery") or {}
-        required_bad = [t for t in topics if t["level"] == "fail"]
-        if not disc.get("found") or not topics:
-            cam = {"status": "disconnected", "connected": False, "detail": "未发现相机话题（相机断连 / ROS_DOMAIN_ID 不一致 / 网络不通）"}
-        elif len(required_bad) == len(topics):
-            cam = {"status": "disconnected", "connected": False, "detail": "话题存在但全部无数据/超时（相机断连？）"}
-        elif required_bad:
-            cam = {"status": "degraded", "connected": True, "detail": "部分话题无数据: " + ", ".join(t["role"] for t in required_bad)}
-        else:
-            cam = {"status": "connected", "connected": True, "detail": "所有已发现话题均有数据"}
         core = [r for r, v in (self.profile.get("roles") or {}).items() if v.get("required")]
+        camsnap = snap.get("camera") or {}
+        ev = camstate.evaluate(topics, disc, camsnap.get("state"), core, camsnap.get("since_s"))
+        cam = {"status": ev["status"], "connected": ev["connected"], "detail": ev["detail"], "phase": ev["phase"],
+               "problems": [{"role": r, "why": w} for r, w in ev["problems"]]}
         by_role = {t["role"]: t for t in topics}
-        core_ok = sum(1 for r in core if by_role.get(r) and by_role[r]["level"] != "fail")
+        core_ok = sum(1 for r in core if by_role.get(r) and by_role[r]["status"] in camstate.OK_STATUS)
         core_state = "ok" if core and core_ok == len(core) else ("fail" if core_ok == 0 else "warn")
         cam["discovery"] = {"found": bool(disc.get("found")), "prefix": disc.get("prefix"), "core_ok": core_ok, "core_total": len(core), "core_state": core_state,
                             "missing": [r for r in core if r not in by_role or by_role[r]["level"] == "fail"],
                             "note": ("ROS 话题发现正常" if disc.get("found") else "未发现相机话题：检查相机电源/网线、ROS_DOMAIN_ID、ROS_LOCALHOST_ONLY")}
-        cs = (snap.get("camera") or {}).get("state")
-        if cs in ("silent", "absent") and cam["status"] != "disconnected":       # publishers listed but silent = cable pulled / power lost
-            cam.update(status="disconnected", connected=False, detail="相机无数据输出（拔出 / 断电 / 网络中断）" if cs == "silent" else "未发现相机发布者")
-        elif cs == "connecting" and cam["status"] == "connected":
-            cam.update(status="degraded", detail="相机正在连接，等待数据…")
         cam["generation"] = snap.get("generation")
-        cam.update(prefix=disc.get("prefix"), topics_ok=sum(1 for t in topics if t["level"] != "fail"), topics_total=len(topics),
+        cam.update(prefix=disc.get("prefix"), topics_ok=sum(1 for t in topics if t["status"] in camstate.OK_STATUS), topics_total=len(topics),
                    missing_required=disc.get("missing_required") or [])
         try:
             d = sysinfo.disk_info(self.root)

@@ -146,31 +146,53 @@ class Watcher(threading.Thread):
 
     # ---------------------------------------------------------------------------------------------
     def device_tick(self, dev: dict, first: bool, recording: bool):
+        """Camera lines. Discovery is NOT a connection: 'connected' is only logged once valid data flows (status connected/degraded);
+        'waiting_for_data' (publishers discovered, no valid message yet) is INFO and is never reported as connected."""
         log, prev = self.log, self.prev
         cam = dev["camera"]
         status = cam["status"]
         n_ok, n_all = cam["topics_ok"], cam["topics_total"]
+        bad = sorted(p["role"] for p in cam.get("problems", []))
+        now = time.monotonic()
         if first:
-            log.add("INFO", "device", (f"相机已连接（{n_ok}/{n_all} 个话题）" if status != "disconnected" else "等待相机连接（尚未发现相机话题）")
-                    + f"；ROS_DOMAIN_ID={dev['ros']['domain_id']}；磁盘剩余 {dev['disk'].get('free_gb', '?')} GB")
+            txt = {"connected": f"相机已连接（{n_ok}/{n_all} 个话题已收到有效数据）",
+                   "degraded": f"相机已连接，但部分话题异常（{n_ok}/{n_all} 个话题有有效数据）：" + "、".join(bad),
+                   "waiting_for_data": "已发现相机，等待数据（尚未收到有效消息）"}.get(status, "等待相机连接（尚未发现相机话题）")
+            log.add("INFO", "device", txt + f"；ROS_DOMAIN_ID={dev['ros']['domain_id']}；磁盘剩余 {dev['disk'].get('free_gb', '?')} GB")
             prev["cam"] = status
-            self.cam_ever_connected = status != "disconnected"
-            prev["bad_topics"] = sorted(t["role"] for t in dev["topics"] if t["level"] == "fail")
+            self.cam_ever_connected = status in ("connected", "degraded")
+            prev["bad_topics"] = bad
+            prev["wait_since"] = now if status == "waiting_for_data" else None
         else:
             c, k = self.cam_candidate
             self.cam_candidate = (status, k + 1 if c == status else 1)
             if self.cam_candidate[1] >= 2 and status != prev.get("cam"):            # 2 ticks stable: no spam while the link flaps
                 old = prev.get("cam")
                 if status == "disconnected":
-                    log.add("ERROR" if recording else "WARN", "device",
-                            ("录制中相机连接中断！" if recording else "相机连接中断：话题消失或不再有数据") + "（拔出 / 断电 / 网络中断）；重新连接后会自动恢复，无需重启控制台")
-                elif old == "disconnected":
-                    log.add("INFO", "device", ("相机已重新连接，预览已恢复" if self.cam_ever_connected else "相机已连接") + f"（{n_ok}/{n_all} 个话题）")
+                    if old in ("connected", "degraded", "waiting_for_data") and (self.cam_ever_connected or old != "waiting_for_data"):
+                        log.add("ERROR" if recording else "WARN", "device",
+                                ("录制中相机连接中断！" if recording else "相机连接中断：话题消失或不再有数据") + "（拔出 / 断电 / 网络中断）；重新连接后会自动恢复，无需重启控制台")
+                    else:
+                        log.add("INFO", "device", "等待相机连接（尚未发现相机话题）")
+                elif status == "waiting_for_data":
+                    log.add("INFO", "device", "已发现相机，等待数据（话题已出现，尚未收到有效消息）")
+                    prev["wait_since"] = now
+                elif status == "connected" and old in ("disconnected", "waiting_for_data", None) and old != "degraded":
+                    back = old == "disconnected" and self.cam_ever_connected
+                    log.add("INFO", "device", ("相机已重新连接，数据与预览已恢复" if back else "相机已连接，数据流正常") + f"（{n_ok}/{n_all} 个话题已收到有效数据）")
                     self.cam_ever_connected = True
                 elif status == "connected":
                     log.add("INFO", "device", "相机话题已全部恢复")
+                    self.cam_ever_connected = True
+                elif status == "degraded":
+                    self.cam_ever_connected = True
                 prev["cam"] = status
-            bad = sorted(t["role"] for t in dev["topics"] if t["level"] == "fail")
+                if status != "waiting_for_data":
+                    prev["wait_since"] = None
+                    prev["wait_warned"] = False
+            if status == "waiting_for_data" and prev.get("wait_since") and now - prev["wait_since"] > 15 and not prev.get("wait_warned"):
+                prev["wait_warned"] = True
+                log.add("WARN", "device", "已发现相机话题，但超过 15 s 仍未收到有效数据：请检查相机是否正常出流 / 网络 / QoS")
             if status == "degraded" and bad != prev.get("bad_topics"):
                 log.add("WARN", "device", "话题无数据/超时: " + "、".join(bad))
             prev["bad_topics"] = bad

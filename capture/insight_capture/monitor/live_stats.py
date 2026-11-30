@@ -14,8 +14,15 @@ NS = 1_000_000_000
 
 
 class TopicLive:
-    def __init__(self, name: str, role: str, msg_type: str, nominal_hz: float | None, window_s: float = 10.0, maxlen: int = 6000):
+    def __init__(self, name: str, role: str, msg_type: str, nominal_hz: float | None, window_s: float = 10.0, maxlen: int = 6000,
+                 static: bool = False):
+        """`count` / `last_mono_ns` only ever reflect VALID messages (see validate.py); empty / undecodable ones go to `invalid`.
+        static=True: CameraInfo / TF static style topic - one valid message is enough, it is never judged stale and never proves liveness."""
         self.name, self.role, self.type, self.nominal_hz = name, role, msg_type, nominal_hz
+        self.static = static
+        self.invalid = 0
+        self.invalid_reason: str | None = None
+        self.last_invalid_mono_ns: int | None = None
         self.window_ns = int(window_s * NS)
         self._d: deque = deque(maxlen=maxlen)          # (recv_mono_ns, stamp_ns|None)   -> bounded memory
         self._lock = threading.Lock()
@@ -35,6 +42,12 @@ class TopicLive:
             if self.first_mono_ns is None:
                 self.first_mono_ns = recv_mono_ns
 
+    def push_invalid(self, recv_mono_ns: int, reason: str) -> None:
+        with self._lock:
+            self.invalid += 1
+            self.invalid_reason = reason
+            self.last_invalid_mono_ns = recv_mono_ns
+
     def snapshot(self, now_mono_ns: int | None = None, now_wall_ns: int | None = None) -> dict:
         now_mono_ns = now_mono_ns if now_mono_ns is not None else time.monotonic_ns()
         now_wall_ns = now_wall_ns if now_wall_ns is not None else time.time_ns()
@@ -42,8 +55,10 @@ class TopicLive:
             items = [x for x in self._d if x[0] >= now_mono_ns - self.window_ns]
             count, nbytes, last_wall = self.count, self.bytes, self.last_wall_ns
             last_mono = self._d[-1][0] if self._d else None
+            invalid, inv_reason = self.invalid, self.invalid_reason
         out = {"topic": self.name, "role": self.role, "type": self.type, "nominal_hz": self.nominal_hz, "count": count, "bytes": nbytes,
-               "window_s": self.window_ns / NS, "window_n": len(items)}
+               "window_s": self.window_ns / NS, "window_n": len(items),
+               "static": self.static, "invalid": invalid, "invalid_reason": inv_reason}
         out["last_wall_ns"] = last_wall
         out["age_s"] = None if last_mono is None else round((now_mono_ns - last_mono) / NS, 3)
         if len(items) >= 3:
@@ -63,7 +78,9 @@ class TopicLive:
 
     def _status(self, o: dict) -> str:
         if o["count"] == 0:
-            return "no_data"
+            return "invalid" if o.get("invalid") else "no_data"      # only empty / undecodable samples so far: still no data
+        if self.static:
+            return "ok"                       # CameraInfo / tf_static need not be published continuously
         nom = self.nominal_hz
         if nom is None:                       # latched / unknown nominal rate (e.g. /tf_static): staleness cannot be judged
             return "ok"

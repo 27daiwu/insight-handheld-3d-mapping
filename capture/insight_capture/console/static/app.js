@@ -37,7 +37,7 @@
   function lv(l) {
     switch (String(l || "").toLowerCase()) {
       case "pass": case "ok": case "complete": case "connected": return "ok";
-      case "warn": case "slow": case "degraded": case "unverified": return "warn";
+      case "warn": case "slow": case "degraded": case "waiting_for_data": case "invalid": case "unverified": return "warn";
       case "fail": case "error": case "stale": case "no_data": case "low": case "failed": case "disconnected": case "missing": return "fail";
       case "info": case "running": return "info";
       default: return "mute";
@@ -170,7 +170,7 @@
     tg.className = "tag " + ({ IDLE: "t-mute", PREFLIGHT: "t-info", RECORDING: "t-rec", FINALIZING: "t-warn", COMPLETE: "t-ok", FAILED: "t-fail" }[st] || "t-mute");
     $("#stDetail").textContent = d.state_detail || ""; $("#stDetail").title = d.state_detail || "";
     // three independent statuses
-    setPill("#pillCamera", { connected: "ok", degraded: "warn", disconnected: "fail" }[cam.status] || "", { connected: "已连接", degraded: "部分异常", disconnected: "未连接" }[cam.status] || "–", cam.detail || "");
+    setPill("#pillCamera", { connected: "ok", degraded: "warn", waiting_for_data: "warn", disconnected: "fail" }[cam.status] || "", { connected: "已连接", degraded: "部分异常", waiting_for_data: "等待数据", disconnected: "未连接" }[cam.status] || "–", cam.detail || "");
     setPill("#pillRos", disc.found ? (disc.core_state === "ok" ? "ok" : disc.core_state) : "fail", disc.found ? `核心 ${disc.core_ok}/${disc.core_total}` : "未发现", disc.note || "");
     if (d.preview) { previewOn = !!d.preview.enabled; previewHz = Math.max(0.5, d.preview.hz || 5); $("#bPause").textContent = previewOn ? "暂停预览" : "继续预览"; $("#bDepth").textContent = "Depth: " + (d.preview.depth_mode || "gray"); }
     renderDevice(dev); renderRecording(d); renderQuality(d); renderSession(d); updateButtons();
@@ -182,7 +182,7 @@
   function renderDevice(dev) {
     const cam = dev.camera || {}, disc = cam.discovery || {}, dk = dev.disk || {}, ros = dev.ros || {};
     const rows = [];
-    rows.push(...kvRow("相机连接", { connected: "已连接", degraded: "部分异常", disconnected: "未连接" }[cam.status] || "–", { connected: "ok", degraded: "warn", disconnected: "fail" }[cam.status], cam.detail));
+    rows.push(...kvRow("相机连接", { connected: "已连接", degraded: "部分异常", waiting_for_data: "等待数据", disconnected: "未连接" }[cam.status] || "–", { connected: "ok", degraded: "warn", waiting_for_data: "warn", disconnected: "fail" }[cam.status], cam.detail));
     rows.push(...kvRow("话题发现", disc.found ? `${disc.prefix || ""}` : "未发现", disc.found ? "ok" : "fail", disc.note));
     rows.push(...kvRow("核心话题", disc.core_total ? `${disc.core_ok} / ${disc.core_total}` : "–", disc.core_total ? disc.core_state : "fail", disc.missing && disc.missing.length && disc.core_ok < disc.core_total ? `缺少或无数据: ${disc.missing.join(", ")}` : ""));
     rows.push(...kvRow("ROS Domain", `${ros.domain_id ?? "–"} · localhost_only=${ros.localhost_only ?? "–"}`, ros.monitor_ok === false ? "fail" : null, ros.rmw));
@@ -345,6 +345,8 @@
     if (!disc.found) return ["err", "ROS 未发现相机话题", (disc.note || "") + `（ROS_DOMAIN_ID=${dev.ros && dev.ros.domain_id}）`, "这不是 Web 后端故障：后端正常，但看不到相机发布的话题"];
     const t = (dev.topics || []).find((x) => x.role === role);
     if (!t) return ["warn", "该话题未被发现", `${role} 话题不在当前 ROS 图中`];
+    if (t.status === "invalid") return ["warn", "话题存在但只收到无效消息", `${t.topic}：${t.invalid || 0} 条消息为空/解码失败（${t.note || "不计为数据"}）`, ""];
+    if (cam.status === "waiting_for_data" && t.status === "no_data") return ["mute", "已发现相机，等待数据…", `${t.topic}：话题已出现，尚未收到有效消息`, ""];
     if (t.status === "no_data" || t.status === "stale") return ["warn", "话题存在但没有数据", `${t.topic}：${t.status === "stale" ? "数据已中断" + (t.age_s != null ? ` ${fnum(t.age_s, 1)} s` : "") : "从未收到消息"}${role === "depth" ? "（相机可能未启用深度流）" : ""}`, t.note || ""];
     return ["mute", "等待第一帧…", t.topic];
   }

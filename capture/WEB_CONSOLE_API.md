@@ -34,7 +34,7 @@ Per-session `state` uses the same vocabulary (`RECORDING|FINALIZING|COMPLETE|FAI
   "state_detail": "空闲",                       // short Chinese sentence
   "job": null,                                  // running job (see Job) or null
   "device": {
-    "camera": {"status": "connected|degraded|disconnected", "connected": true, "prefix": "/camera/camera",
+    "camera": {"status": "connected|waiting_for_data|degraded|disconnected", "connected": true, "prefix": "/camera/camera",
                "topics_ok": 12, "topics_total": 12, "detail": "…"},
     "ros": {"domain_id": "9", "localhost_only": "0", "monitor_ok": true, "monitor_errors": []},
     "firmware": "2.1.5", "firmware_source": "camera_api|preflight|manifest|null",
@@ -61,6 +61,11 @@ Per-session `state` uses the same vocabulary (`RECORDING|FINALIZING|COMPLETE|FAI
                           "rgb_info": 30, "stereo_left_info": 30, "stereo_right_info": 30}}}
 }
 ```
+
+**相机状态（V1.1，话题发现 ≠ 连接）**：`waiting_for_data` = 已发现发布者但尚未收到任何*有效*消息（显示“已发现相机，等待数据”，`connected=false`）；
+`connected` = 所有已发布话题均有有效且新鲜的数据（图像须能解码；IMU/VIO 独立检查新鲜度；CameraInfo / tf_static 只需收到过一次，不要求持续发布）；
+`degraded` = 有数据但部分话题缺失/超时/只有无效消息（`camera.problems[{role,why}]`）；`disconnected` = 无发布者，或曾有数据后全部静默（DDS 残留的幽灵发布者不算连接）。
+空消息、截断、解码失败的样本只计入 `topics[].invalid`，不更新最后有效接收时间（monotonic）。话题 `status` 新增 `invalid`。
 
 ## GET /api/console/sessions  (poll every 5 s) → `{"sessions": [SessionSummary…]}` newest first (max 200)
 
