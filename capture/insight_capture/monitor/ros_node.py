@@ -42,6 +42,7 @@ class MonitorNode:
         self._last_preview_ns: dict[str, int] = {}
         self._subs: dict[str, object] = {}
         self._errors: list[str] = []
+        self._expected_roles: set = set()
         self._lock = threading.Lock()
         self.stop = False
 
@@ -84,10 +85,16 @@ class MonitorNode:
                 self._discover_once()
             except Exception as e:
                 self._err(f"discover: {e!r}")
-            time.sleep(2.0 if self._missing() else 10.0)
+            # Fast re-poll while anything the profile expects is still unsubscribed: DDS endpoint discovery lags topic discovery
+            # (a topic can be in the graph with pub_count 0 for seconds) and the camera may still be booting. Once complete: relax.
+            for _ in range(10 if self._missing() else 100):
+                if self.stop:
+                    return
+                time.sleep(0.1)
 
     def _missing(self) -> bool:
-        return len(self.live) < 5
+        want = self._expected_roles
+        return not want or any(r not in self.roles for r in want)
 
     def _graph(self):
         infos, pubq = [], {}
@@ -103,6 +110,7 @@ class MonitorNode:
     def _discover_once(self):
         infos, pubq = self._graph()
         d = discover(infos, self.profile, self.prefix)
+        self._expected_roles = {r for r, ms in d.chosen(self.image_mode).items() if ms and self.wants(r, d.depth_publishing)} if d.found else set()
         self.discovery = {"found": d.found, "prefix": d.prefix, "missing_required": d.missing_required, "notes": d.notes,
                           "depth_publishing": d.depth_publishing}
         if not d.found:

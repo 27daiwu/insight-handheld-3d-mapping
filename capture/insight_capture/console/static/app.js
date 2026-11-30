@@ -1,0 +1,550 @@
+/* 视觉建图控制台 — vanilla JS, no framework/CDN. All state comes from /api/console/*; localStorage keeps UI prefs only.
+ * All API text is inserted with textContent (h() helper) — never innerHTML. All messages go to ONE log window. */
+"use strict";
+(function () {
+  let TOKEN = (document.querySelector('meta[name="monitor-token"]') || {}).content || "";
+  const PREF_KEY = "insight.console.prefs.v2";
+  const NAME_RE = /^[A-Za-z0-9_.-]{1,40}$/;
+  const ROLES = [["rgb", "RGB"], ["stereo_left", "Stereo Left"], ["stereo_right", "Stereo Right"], ["depth", "Depth"]];
+  const STATE_CN = { COMPLETE: "完成", FAILED: "失败", RECORDING: "录制中", FINALIZING: "收尾中" };
+  const LOG_MAX = 100;
+
+  /* ------------------------------------------------------------ helpers */
+  const $ = (s, r) => (r || document).querySelector(s);
+  function h(tag, attrs, ...kids) {
+    const e = document.createElement(tag);
+    if (attrs) for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") e.className = v;
+      else if (k === "text") e.textContent = v;
+      else if (k.startsWith("on") && typeof v === "function") e.addEventListener(k.slice(2), v);
+      else if (v === true) e.setAttribute(k, "");
+      else e.setAttribute(k, String(v));
+    }
+    for (const c of kids.flat(Infinity)) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+    return e;
+  }
+  const num = (x) => typeof x === "number" && isFinite(x);
+  const fnum = (x, d = 1) => (num(x) ? x.toFixed(d) : "–");
+  const p2 = (n) => String(n).padStart(2, "0");
+  function fbytes(b) { if (!num(b)) return "–"; if (b >= 1e9) return (b / 1e9).toFixed(2) + " GB"; if (b >= 1e6) return (b / 1e6).toFixed(1) + " MB"; if (b >= 1e3) return (b / 1e3).toFixed(0) + " KB"; return b + " B"; }
+  function fdur(s) { if (!num(s)) return "–"; s = Math.max(0, Math.round(s)); const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60); return (hh ? hh + ":" : "") + p2(mm) + ":" + p2(s % 60); }
+  const dateOf = (iso) => { const d = new Date(iso); return isNaN(d) ? null : d; };
+  const fclock = (d) => `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+  function ftime(iso) { const d = dateOf(iso); return d ? `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fclock(d)}` : "–"; }
+  const sig = (o) => JSON.stringify(o);
+  const tagCls = { ok: "t-ok", warn: "t-warn", fail: "t-fail", info: "t-info", mute: "t-mute", rec: "t-rec" };
+  function lv(l) {
+    switch (String(l || "").toLowerCase()) {
+      case "pass": case "ok": case "complete": case "connected": return "ok";
+      case "warn": case "slow": case "degraded": case "unverified": return "warn";
+      case "fail": case "error": case "stale": case "no_data": case "low": case "failed": case "disconnected": case "missing": return "fail";
+      case "info": case "running": return "info";
+      default: return "mute";
+    }
+  }
+  const chip = (level, text, title) => h("span", { class: "tag " + tagCls[lv(level)], title: title || null }, text);
+
+  let prefs = {};
+  try { prefs = JSON.parse(localStorage.getItem(PREF_KEY) || "{}") || {}; } catch (e) { prefs = {}; }
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* ignore */ } };
+
+  /* ------------------------------------------------------------ unified log window */
+  const logBody = $("#logBody");
+  let logSeq = 0, logLines = 0, logFilter = "ALL";
+  const LVL = { INFO: 0, WARN: 1, ERROR: 2 };
+  function logLine(level, src, msg, t, local) {
+    level = LVL[level] != null ? level : "INFO";
+    const d = t ? dateOf(t) : new Date();
+    const line = h("div", { class: `ll ${level}${local ? " ui" : ""}`, "data-lv": level },
+      h("span", { class: "t num" }, d ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fclock(d)}` : "–"),
+      h("span", { class: "lv" }, level), h("span", { class: "src" }, src || ""), h("span", { class: "m" }, msg));
+    line.hidden = LVL[level] < LVL[logFilter] && logFilter !== "ALL";
+    const stick = $("#logAuto").checked;
+    const empty = logBody.querySelector(".empty"); if (empty) empty.remove();
+    logBody.append(line); logLines++;
+    while (logBody.children.length > LOG_MAX) { logBody.firstChild.remove(); }
+    if (stick) logBody.scrollTop = logBody.scrollHeight;
+    $("#logCount").textContent = `最近 ${Math.min(logBody.children.length, LOG_MAX)} 条`;
+  }
+  const ulog = (level, msg) => logLine(level, "ui", msg, null, true);       // browser-side event (never replaces server log)
+  const onceMsg = new Map();
+  function ulogOnce(key, level, msg) { if (onceMsg.get(key) === msg) return; onceMsg.set(key, msg); ulog(level, msg); }
+  $("#logFilter").addEventListener("change", (e) => { logFilter = e.target.value; for (const l of logBody.children) l.hidden = logFilter !== "ALL" && LVL[l.dataset.lv] < LVL[logFilter]; });
+  $("#bLogClear").addEventListener("click", () => { logBody.replaceChildren(h("div", { class: "empty" }, "显示已清空（磁盘上的日志未受影响；点「完整日志」可重新查看）")); $("#logCount").textContent = ""; });
+  $("#bLogFull").addEventListener("click", openFullLog);
+  async function pollLog() {
+    try {
+      const first = logSeq === 0;
+      const r = await api(`/api/console/log?after=${logSeq}&limit=${first ? LOG_MAX : 300}`, { timeout: 4000 });
+      if (r.ok && r.data) {
+        if (r.data.last_seq < logSeq) { logSeq = 0; }                       // log was rotated / reset
+        for (const e of r.data.events || []) { logLine(e.level, e.src, e.msg, e.t, false); logSeq = Math.max(logSeq, e.seq); }
+        logSeq = Math.max(logSeq, r.data.last_seq || 0);
+      }
+    } catch (e) { /* backend-lost is reported by the state loop */ }
+    setTimeout(pollLog, 1000);
+  }
+
+  /* ------------------------------------------------------------ http */
+  async function api(path, opt) {
+    opt = opt || {};
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), opt.timeout || 5000);
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const o = { method: opt.method || "GET", cache: "no-store", signal: ctl.signal, headers: {} };
+        if (o.method === "POST") { o.headers["Content-Type"] = "application/json"; o.headers["X-Monitor-Token"] = TOKEN; o.body = JSON.stringify(opt.body || {}); }
+        const r = await fetch(path, o);
+        let data = null;
+        if (opt.text) data = await r.text(); else { try { data = await r.json(); } catch (e) { data = null; } }
+        if (r.status === 403 && o.method === "POST" && attempt === 0 && data && data.code === "forbidden") {      // token rotated (console restarted with a fresh token)
+          try { const t = await (await fetch("/api/console/token", { cache: "no-store" })).json(); if (t.token && t.token !== TOKEN) { TOKEN = t.token; continue; } } catch (e) { /* fall through */ }
+        }
+        return { ok: r.ok, status: r.status, data };
+      }
+    } finally { clearTimeout(to); }
+  }
+  const netMsg = (e) => (e && e.name === "AbortError" ? "请求超时（后端无响应）" : (e && /Failed to fetch|NetworkError|Load failed/i.test(e.message || "")) ? "无法连接到服务（服务未运行 / 已重启 / 端口被占用 / 网络中断）" : (e && e.message) || "网络错误");
+  function errText(r) {
+    const d = r && r.data, msg = (d && typeof d === "object" && d.error) || (r && `HTTP ${r.status}`) || "未知错误", code = d && typeof d === "object" && d.code;
+    return String(msg) + (code ? ` (${code})` : "");
+  }
+
+  /* ------------------------------------------------------------ globals */
+  let S = null, SESS = [], backendOk = null, inflight = 0, previewOn = null, previewHz = 5, lastBackendErr = "";
+  const watched = new Set();
+
+  /* ------------------------------------------------------------ header */
+  const tick = () => { const d = new Date(); $("#clock").textContent = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fclock(d)}`; };
+  setInterval(tick, 1000); tick();
+  function setPill(id, cls, text, title) { const e = $(id); e.className = "pill " + (cls ? "s-" + cls : ""); $("b", e).textContent = text; if (title != null) e.title = title; }
+  function setBackend(ok, why) {
+    if (backendOk !== ok) {
+      if (ok && backendOk === false) ulog("INFO", "Web 后端已恢复连接");
+      if (!ok) ulog("ERROR", `Web 后端失联: ${why}。录制进程独立运行，不受影响；页面会自动重连。`);
+      backendOk = ok;
+    }
+    setPill("#pillBackend", ok ? "ok" : "fail", ok ? "已连接" : "失联", ok ? "Web 后端正常" : why);
+    const b = $("#banner");
+    b.hidden = ok;
+    if (!ok) {
+      b.textContent = `Web 后端失联（${why}）——相机状态与话题数据暂不可知；录制进程独立运行，不受影响。正在自动重连…`;
+      setPill("#pillCamera", "", "未知", "后端失联，无法判断");
+      setPill("#pillRos", "", "未知", "后端失联，无法判断");
+    }
+    updateButtons();
+  }
+
+  /* ------------------------------------------------------------ state loop */
+  const stateTick = loop(1000, 5000, async () => {
+    let r;
+    try { r = await api("/api/console/state", { timeout: 4000 }); } catch (e) { lastBackendErr = netMsg(e); setBackend(false, lastBackendErr); return false; }
+    if (!r.ok || !r.data) { setBackend(false, errText(r)); return false; }
+    setBackend(true);
+    S = r.data; renderState(); return true;
+  });
+  const sessTick = loop(5000, 15000, async () => {
+    const r = await api("/api/console/sessions");
+    if (!r.ok || !r.data) return false;
+    SESS = r.data.sessions || []; return true;
+  });
+  function loop(base, max, fn) {
+    let fails = 0;
+    const run = async () => { let ok = false; try { ok = (await fn()) !== false; } catch (e) { ok = false; } fails = ok ? 0 : fails + 1; setTimeout(run, ok ? base : Math.min(max, base * Math.pow(2, Math.min(fails, 5)))); };
+    return run;
+  }
+
+  function renderState() {
+    const d = S, dev = d.device || {}, cam = dev.camera || {}, disc = cam.discovery || {};
+    // state tag
+    const st = d.state || "IDLE";
+    const tg = $("#stTag"); tg.textContent = st;
+    tg.className = "tag " + ({ IDLE: "t-mute", PREFLIGHT: "t-info", RECORDING: "t-rec", FINALIZING: "t-warn", COMPLETE: "t-ok", FAILED: "t-fail" }[st] || "t-mute");
+    $("#stDetail").textContent = d.state_detail || ""; $("#stDetail").title = d.state_detail || "";
+    // three independent statuses
+    setPill("#pillCamera", { connected: "ok", degraded: "warn", disconnected: "fail" }[cam.status] || "", { connected: "已连接", degraded: "部分异常", disconnected: "未连接" }[cam.status] || "–", cam.detail || "");
+    setPill("#pillRos", disc.found ? (disc.core_state === "ok" ? "ok" : disc.core_state) : "fail", disc.found ? `核心 ${disc.core_ok}/${disc.core_total}` : "未发现", disc.note || "");
+    if (d.preview) { previewOn = !!d.preview.enabled; previewHz = Math.max(0.5, d.preview.hz || 5); $("#bPause").textContent = previewOn ? "暂停预览" : "继续预览"; $("#bDepth").textContent = "Depth: " + (d.preview.depth_mode || "gray"); }
+    renderDevice(dev); renderRecording(d); renderQuality(d); renderSession(d); updateButtons();
+  }
+
+  function kvRow(label, value, level, title) {
+    return [h("dt", null, label), h("dd", { title: title || null }, h("i", { class: "dot", style: level ? `background:var(--${{ ok: "ok", warn: "warn", fail: "fail", info: "info" }[level] || "na"})` : "" }), h("span", { class: "v num" }, value))];
+  }
+  function renderDevice(dev) {
+    const cam = dev.camera || {}, disc = cam.discovery || {}, dk = dev.disk || {}, ros = dev.ros || {};
+    const rows = [];
+    rows.push(...kvRow("相机连接", { connected: "已连接", degraded: "部分异常", disconnected: "未连接" }[cam.status] || "–", { connected: "ok", degraded: "warn", disconnected: "fail" }[cam.status], cam.detail));
+    rows.push(...kvRow("话题发现", disc.found ? `${disc.prefix || ""}` : "未发现", disc.found ? "ok" : "fail", disc.note));
+    rows.push(...kvRow("核心话题", disc.core_total ? `${disc.core_ok} / ${disc.core_total}` : "–", disc.core_total ? disc.core_state : "fail", disc.missing && disc.missing.length && disc.core_ok < disc.core_total ? `缺少或无数据: ${disc.missing.join(", ")}` : ""));
+    rows.push(...kvRow("ROS Domain", `${ros.domain_id ?? "–"} · localhost_only=${ros.localhost_only ?? "–"}`, ros.monitor_ok === false ? "fail" : null, ros.rmw));
+    rows.push(...kvRow("固件版本", dev.firmware ? dev.firmware : "未知", dev.firmware ? null : "warn", dev.firmware_source ? "来源: " + dev.firmware_source : "相机 Web API 不可达且无历史记录"));
+    rows.push(...kvRow("磁盘剩余", dk.free_gb != null ? `${fnum(dk.free_gb, 1)} GB` : "–", { ok: "ok", warn: "warn", low: "fail" }[dk.level], dk.path ? `${dk.path}（安全下限 ${dk.min_free_gb} GB）` : ""));
+    const odd = (dev.topics || []).filter((t) => t.level !== "ok");
+    if (odd.length) {
+      rows.push(h("div", { class: "sep" }));
+      for (const t of odd) rows.push(...kvRow(t.role, t.delivered_hz != null ? `${fnum(t.delivered_hz, 1)} / ${fnum(t.nominal_hz, 0)} Hz` : (t.status === "no_data" ? "无数据" : t.status), t.level === "fail" ? "fail" : "warn", t.note || `${t.topic} (${t.status})`));
+    }
+    const sg = sig(rows.map((n) => n.textContent || ""));
+    const dl = $("#devList");
+    if (dl.dataset.sig !== sg) { dl.dataset.sig = sg; dl.replaceChildren(...rows); }
+  }
+
+  /* ------------------------------------------------------------ recording control */
+  const inName = $("#inName"), inDur = $("#inDur");
+  inName.value = prefs.name || ""; inDur.value = prefs.dur || "";
+  let defaultsApplied = false;
+  function validate() {
+    const name = inName.value.trim() || (S && S.defaults ? S.defaults.name : "ws"), dur = Number(inDur.value);
+    let msg = "";
+    if (!NAME_RE.test(name)) msg = "名称只能含字母数字 _ . -，1–40 位";
+    else if (!(dur >= 5 && dur <= 14400) || !isFinite(dur)) msg = "时长需在 5–14400 秒之间";
+    inName.classList.toggle("bad", !NAME_RE.test(name)); inDur.classList.toggle("bad", !(dur >= 5 && dur <= 14400));
+    const hint = $("#formHint"); hint.textContent = msg; hint.classList.toggle("bad", !!msg);
+    return msg ? null : { name, duration_s: dur };
+  }
+  for (const el of [inName, inDur]) el.addEventListener("input", () => { prefs.name = inName.value; prefs.dur = inDur.value; savePrefs(); validate(); updateButtons(); });
+  function busy() { return inflight > 0 || (S && S.job != null); }
+  function updateButtons() {
+    const st = S && S.state, ok = backendOk === true && !!S;
+    const canStart = ok && ["IDLE", "COMPLETE", "FAILED"].includes(st) && !busy() && !!validate();
+    $("#bStart").disabled = !canStart;
+    $("#bStop").disabled = !(ok && st === "RECORDING" && inflight === 0 && !(S.job && S.job.kind === "stop"));
+    inName.disabled = inDur.disabled = !(ok && ["IDLE", "COMPLETE", "FAILED"].includes(st));
+    $("#bStart").title = !ok ? "后端未连接" : (canStart ? "" : (st === "RECORDING" ? "正在录制" : busy() ? "有任务正在执行" : "当前状态不可开始"));
+    $("#swQuality").disabled = !ok;
+  }
+  async function post(path, body, label) {
+    inflight++; updateButtons();
+    try {
+      const r = await api(path, { method: "POST", body, timeout: 20000 });
+      if (!r.ok) { ulog("ERROR", `${label} 被拒绝: ${errText(r)}`); return null; }
+      return r.data || {};
+    } catch (e) { ulog("ERROR", `${label} 请求失败: ${netMsg(e)}`); return null; }
+    finally { inflight--; updateButtons(); }
+  }
+  $("#bStart").addEventListener("click", async () => {
+    const v = validate(); if (!v || $("#bStart").disabled) return;
+    ulog("INFO", `请求开始录制: ${v.name}，${v.duration_s} s（将先执行预检）`);
+    const d = await post("/api/console/record", v, "开始录制");
+  });
+  $("#bStop").addEventListener("click", async () => {
+    if (!window.confirm("确定停止当前录制？数据将被保存并进入交付流程。")) return;
+    ulog("INFO", "请求停止录制");
+    await post("/api/console/stop", {}, "停止录制");
+  });
+  function renderRecording(d) {
+    const r = d.recording, box = $("#liveBox");
+    if (!r) { box.hidden = true; return; }
+    box.hidden = false;
+    const tgt = r.duration_target_s, el = r.elapsed_s, pct = tgt && num(el) ? Math.min(100, (el / tgt) * 100) : 0;
+    $("#liveBar").style.width = pct + "%";
+    const hbBad = !r.heartbeat_ok, alive = r.supervisor_alive && r.recorder_alive;
+    const t = $("#liveTxt");
+    t.replaceChildren(
+      h("div", null, `${r.status === "finalizing" ? "收尾中" : "录制中"} ${fdur(el)}${tgt ? " / " + fdur(tgt) : ""} · ${fbytes(r.bag_bytes)}${r.write_bytes_per_s ? " · " + (r.write_bytes_per_s / 1e6).toFixed(1) + " MB/s" : ""}`),
+      h("div", { class: hbBad || !alive ? "bad" : "" }, `心跳 ${fnum(r.heartbeat_age_s, 1)} s · Supervisor ${r.supervisor_alive ? "在线" : "离线"} · Recorder ${r.recorder_alive ? "在线" : "离线"}`));
+  }
+
+  /* ------------------------------------------------------------ quality switch + session summary */
+  function renderQuality(d) {
+    const on = !!(d.settings && d.settings.auto_quality), sw = $("#swQuality");
+    sw.setAttribute("aria-checked", String(on)); $("b", sw).textContent = on ? "ON" : "OFF";
+  }
+  $("#swQuality").addEventListener("click", async () => {
+    const on = $("#swQuality").getAttribute("aria-checked") === "true";
+    const d = await post("/api/console/settings", { auto_quality: !on }, "切换自动质量检测");
+    if (d && S) { S.settings = d; renderQuality(S); }
+  });
+  function renderSession(d) {
+    const s = d.session, box = $("#sessBox");
+    const nodes = [];
+    if (!s) nodes.push(h("div", { class: "aux" }, "暂无会话"));
+    else {
+      const stLv = { COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[s.state] || "mute";
+      nodes.push(h("div", { class: "row" }, h("span", { class: "nm", title: s.id }, s.name || s.id), h("span", { class: "tag " + tagCls[stLv] }, STATE_CN[s.state] || s.state)));
+      nodes.push(h("div", { class: "row" },
+        chip(s.delivery === "complete" ? "ok" : s.delivery === "running" || s.delivery === "pending" ? "info" : s.delivery === "none" ? "mute" : "fail", "交付 " + ({ complete: "完成", running: "进行中", pending: "等待", failed: "失败", missing: "缺失", none: "—" }[s.delivery] || s.delivery)),
+        chip({ ok: "ok", failed: "fail", unverified: "warn", none: "mute" }[s.sha], "SHA256 " + ({ ok: "OK", failed: "FAIL", unverified: "未校验", none: "—" }[s.sha] || s.sha)),
+        chip({ pass: "ok", warn: "warn", fail: "fail", none: "mute" }[s.quality], "质量 " + (s.quality === "none" ? "—" : s.quality.toUpperCase()))));
+      if (s.state === "FAILED" && s.failure_reasons && s.failure_reasons.length) nodes.push(h("div", { class: "why" }, s.failure_reasons.slice(0, 3).join("；")));
+    }
+    nodes.push(h("div", { class: "acts" }, h("button", { type: "button", class: "btn", onclick: () => openHistory() }, "历史会话"),
+      s ? h("button", { type: "button", class: "btn", onclick: () => openSession(s.id) }, "会话详情") : null));
+    const sg = sig([s, nodes.length]);
+    if (box.dataset.sig !== sg) { box.dataset.sig = sg; box.replaceChildren(...nodes); }
+  }
+
+  /* ------------------------------------------------------------ images */
+  const imgs = new Map();
+  // Boxes follow the REAL stream orientation (width/height from each frame). The camera publishes portrait frames
+  // (RGB 1088x1920, stereo/depth 544x640; vendor docs say landscape) — a fixed landscape box would letter-box them.
+  const DEFAULT_ASPECT = { rgb: 1088 / 1920, stereo_left: 544 / 640, stereo_right: 544 / 640, depth: 544 / 640 };
+  const HEAD = 30, GAP = 10;
+  function layoutImages() {
+    const g = $("#imgs"), W = g.clientWidth, H = g.clientHeight;
+    if (W < 50 || H < 50) return;
+    const order = ROLES.map(([r]) => imgs.get(r)), a = order.map((v) => v.aspect);
+    const rowFit = Math.min((W - GAP * 3) / a.reduce((x, y) => x + y, 0), H - HEAD);                      // 1 x 4
+    const r1 = a[0] + a[1], r2 = a[2] + a[3];
+    const gridFit = Math.min((W - GAP) / Math.max(r1, r2), (H - GAP - 2 * HEAD) / 2);                      // 2 x 2
+    const useRow = rowFit * rowFit * a.reduce((x, y) => x + y, 0) >= gridFit * gridFit * (r1 + r2);
+    const hh = Math.floor(useRow ? rowFit : gridFit);
+    order.forEach((v, i) => { v.cell.style.width = Math.floor(a[i] * hh) + "px"; v.cell.style.height = hh + HEAD + "px"; });
+    if (useRow) { g.style.gridTemplateColumns = order.map((v, i) => Math.floor(a[i] * hh) + "px").join(" "); g.style.gridTemplateRows = (hh + HEAD) + "px"; g.dataset.layout = "row"; order.forEach((v, i) => { v.cell.style.gridColumn = i + 1; v.cell.style.gridRow = 1; }); }
+    else {
+      g.style.gridTemplateColumns = Math.floor(Math.max(a[0], a[2]) * hh) + "px " + Math.floor(Math.max(a[1], a[3]) * hh) + "px"; g.style.gridTemplateRows = `${hh + HEAD}px ${hh + HEAD}px`; g.dataset.layout = "grid";
+      order.forEach((v, i) => { v.cell.style.gridColumn = (i % 2) + 1; v.cell.style.gridRow = Math.floor(i / 2) + 1; });
+    }
+  }
+  function setAspect(role, w, h) {
+    const v = imgs.get(role); if (!(w > 0 && h > 0)) return;
+    const a = w / h; if (Math.abs(a - v.aspect) / v.aspect > 0.01) { v.aspect = a; layoutImages(); }
+  }
+  window.addEventListener("resize", () => layoutImages());
+  (function build() {
+    const g = $("#imgs");
+    for (const [role, label] of ROLES) {
+      const img = h("img", { alt: label + " 实时预览", draggable: "false" });
+      const ovT = h("b"), ovD = h("div"), ovS = h("small");
+      const ov = h("div", { class: "overlay" }, h("div", null, ovT, ovD, ovS));
+      const cap = h("span", { class: "cap" }, "");
+      const wrap = h("div", { class: "imgwrap empty" }, img, ov);
+      g.append(h("div", { class: "cell" }, h("div", { class: "cellhead" }, h("b", null, label), cap), wrap));
+      const cell = g.lastChild;
+      imgs.set(role, { img, cap, wrap, ov, ovT, ovD, ovS, cell, has: false, lastMsg: "", aspect: DEFAULT_ASPECT[role] });
+      frameLoop(role);
+    }
+    layoutImages();
+  })();
+  function overlay(role, kind, title, detail, sub) {
+    const v = imgs.get(role);
+    v.ov.className = "overlay " + kind; v.ovT.textContent = title; v.ovD.textContent = detail || ""; v.ovS.textContent = sub || "";
+    v.wrap.classList.toggle("empty", !v.has); v.wrap.classList.toggle("dim", v.has);
+  }
+  function clearOverlay(role) { const v = imgs.get(role); v.wrap.classList.remove("empty", "dim"); }
+  // why is there no frame? — separate the three causes: backend / ROS discovery / topic
+  function whyNoFrame(role) {
+    if (backendOk === false) return ["err", "Web 后端失联", `无法连接 ${location.origin}：${lastBackendErr || "请求失败"}。页面会自动重连；录制进程不受影响。`];
+    const dev = S && S.device;
+    if (!dev) return ["mute", "等待后端状态…", ""];
+    const cam = dev.camera || {}, disc = cam.discovery || {};
+    if (!disc.found) return ["err", "ROS 未发现相机话题", (disc.note || "") + `（ROS_DOMAIN_ID=${dev.ros && dev.ros.domain_id}）`, "这不是 Web 后端故障：后端正常，但看不到相机发布的话题"];
+    const t = (dev.topics || []).find((x) => x.role === role);
+    if (!t) return ["warn", "该话题未被发现", `${role} 话题不在当前 ROS 图中`];
+    if (t.status === "no_data" || t.status === "stale") return ["warn", "话题存在但没有数据", `${t.topic}：${t.status === "stale" ? "数据已中断" + (t.age_s != null ? ` ${fnum(t.age_s, 1)} s` : "") : "从未收到消息"}${role === "depth" ? "（相机可能未启用深度流）" : ""}`, t.note || ""];
+    return ["mute", "等待第一帧…", t.topic];
+  }
+  function frameLoop(role) {
+    const v = imgs.get(role); let fails = 0;
+    const go = async () => {
+      if (previewOn === null && backendOk !== false) { setTimeout(go, 300); return; }
+      if (previewOn === false && backendOk !== false) { v.cap.className = "cap"; v.cap.textContent = "预览已暂停"; overlay(role, "mute", "预览已暂停", "仅暂停图像拉取；统计与录制继续运行"); setTimeout(go, 400); return; }
+      const t0 = performance.now(); let wait;
+      const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 5000);
+      try {
+        const r = await fetch(`/api/frame/${role}?_=${Date.now()}`, { cache: "no-store", signal: ctl.signal });
+        if (!r.ok) {
+          let body = ""; try { const j = await r.json(); body = j.error || ""; } catch (e) { /* ignore */ }
+          throw Object.assign(new Error(`后端返回 HTTP ${r.status}${body ? "：" + body : ""}`), { http: true });
+        }
+        const pv = r.headers.get("X-Preview"), infoH = r.headers.get("X-Preview-Info"), age = parseFloat(r.headers.get("X-Frame-Age-S"));
+        if (pv === "none" || pv === "error") {            // placeholder JPEG = backend alive but no usable frame
+          const w = whyNoFrame(role); v.cap.className = "cap stale"; v.cap.textContent = pv === "error" ? "渲染错误" : "无帧";
+          overlay(role, w[0], w[1], w[2], w[3]); fails = 0; wait = 300;
+          const m = `${role} 无画面: ${w[1]}${w[2] ? " — " + w[2] : ""}`; ulogOnce("img_" + role, "WARN", m);
+        } else if (pv === "paused") { overlay(role, "mute", "预览已暂停", ""); wait = 800; }
+        else {
+          const blob = await r.blob(); const u = URL.createObjectURL(blob), old = v.img.src; v.img.src = u; if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
+          v.has = true; clearOverlay(role);
+          let i = {}; try { i = JSON.parse(infoH || "{}"); } catch (e) { i = {}; }
+          v.cap.className = isFinite(age) && age > 1.5 ? "cap stale" : "cap";
+          setAspect(role, i.width, i.height);
+          v.cap.textContent = `${i.width || "?"}×${i.height || "?"} · ${isFinite(age) ? age.toFixed(2) : "–"} s` + (role === "depth" && i.range_raw_counts ? ` · ${i.range_raw_counts[0]}…${i.range_raw_counts[1]}` : "");
+          if (onceMsg.get("img_" + role)) ulogOnce("img_" + role, "INFO", `${role} 画面已恢复`), onceMsg.delete("img_" + role);
+          fails = 0; wait = Math.max(30, 1000 / previewHz - (performance.now() - t0));
+        }
+      } catch (e) {
+        fails++;
+        const reason = e.http ? e.message : (backendOk === false ? `Web 后端失联（${netMsg(e)}）` : `请求失败：${netMsg(e)}`);
+        v.cap.className = "cap err"; v.cap.textContent = "获取失败";
+        const w = backendOk === false ? whyNoFrame(role) : ["err", "图像获取失败", reason];
+        overlay(role, w[0], w[1], w[2], w[3]);
+        ulogOnce("img_" + role, "ERROR", `${role} 图像获取失败: ${reason}`);
+        wait = Math.min(5000, 500 * Math.pow(2, Math.min(fails, 4)));
+      } finally { clearTimeout(to); }
+      setTimeout(go, wait);
+    };
+    go();
+  }
+  async function postPreview(body) {
+    try {
+      const r = await api("/api/preview", { method: "POST", body });
+      if (!r.ok) { ulog("ERROR", "预览设置失败: " + errText(r)); return; }
+      if (r.data) { previewOn = !!r.data.enabled; $("#bPause").textContent = previewOn ? "暂停预览" : "继续预览"; if (r.data.depth_mode) $("#bDepth").textContent = "Depth: " + r.data.depth_mode; if (S) S.preview = Object.assign({}, S.preview, r.data); }
+      ulog("INFO", body.enabled === false ? "预览已暂停（统计与录制不受影响）" : body.enabled ? "预览已恢复" : `Depth 显示模式: ${body.depth_mode}`);
+    } catch (e) { ulog("ERROR", "预览设置失败: " + netMsg(e)); }
+  }
+  $("#bPause").addEventListener("click", () => postPreview({ enabled: !previewOn }));
+  $("#bDepth").addEventListener("click", () => postPreview({ depth_mode: S && S.preview && S.preview.depth_mode === "turbo" ? "gray" : "turbo" }));
+
+  /* ------------------------------------------------------------ modals */
+  let modalReturn = null;
+  function openModal(title, bodyNode, foot, small) {
+    closeModal();
+    const m = $("#modal"); modalReturn = document.activeElement;
+    const box = h("div", { class: "mbox" + (small ? " sm" : ""), role: "dialog", "aria-modal": "true", "aria-label": title },
+      h("h3", null, title, h("span", { class: "grow" }), h("button", { type: "button", class: "btn sm", onclick: closeModal }, "关闭 (Esc)")),
+      h("div", { class: "mb" }, bodyNode), foot && foot.length ? h("div", { class: "mf" }, foot) : null);
+    m.replaceChildren(box); m.hidden = false; m.onclick = (e) => { if (e.target === m) closeModal(); };
+    return box;
+  }
+  function closeModal() { const m = $("#modal"); if (m.hidden) return; m.hidden = true; m.replaceChildren(); if (modalReturn && modalReturn.focus) try { modalReturn.focus(); } catch (e) { /* ignore */ } }
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+
+  async function openFullLog() {
+    const pre = h("pre", null, "载入中…");
+    openModal("完整日志（控制台事件，磁盘文件 <数据根>/.console/events.jsonl）", pre);
+    try { const r = await api("/api/console/log/full", { text: true, timeout: 15000 }); pre.textContent = r.ok ? (r.data || "(空)") : "读取失败: " + errText(r); pre.scrollTop = pre.scrollHeight; }
+    catch (e) { pre.className = "err"; pre.textContent = "读取失败: " + netMsg(e); }
+  }
+  function openLogs(id, names) {
+    names = names && names.length ? names : ["recorder", "supervisor", "deliver"];
+    const selName = h("select", { "aria-label": "日志类型" }, names.map((n) => h("option", { value: n }, n + " 日志")));
+    const selTail = h("select", { "aria-label": "行数" }, [300, 1000, 3000].map((n) => h("option", { value: n }, "最近 " + n + " 行")));
+    const pre = h("pre", { tabindex: "0" }, "载入中…"); let seq = 0;
+    const load = async () => {
+      const my = ++seq; pre.className = ""; pre.textContent = "载入中…";
+      try {
+        const r = await api(`/api/console/session/${encodeURIComponent(id)}/log?name=${encodeURIComponent(selName.value)}&tail=${selTail.value}`, { text: true, timeout: 10000 });
+        if (my !== seq) return;
+        if (!r.ok) { let e = `HTTP ${r.status}`; try { e = errText({ status: r.status, data: JSON.parse(r.data) }); } catch (x) { /* plain */ } pre.className = "err"; pre.textContent = `无法读取 ${selName.value} 日志: ${e}`; return; }
+        pre.textContent = r.data || "(空)"; pre.scrollTop = pre.scrollHeight;
+      } catch (e) { if (my === seq) { pre.className = "err"; pre.textContent = "请求失败: " + netMsg(e); } }
+    };
+    selName.addEventListener("change", load); selTail.addEventListener("change", load);
+    openModal("会话日志 · " + id, h("div", null, h("div", { class: "tools" }, selName, selTail, h("button", { type: "button", class: "btn sm", onclick: load }, "刷新")), pre));
+    load();
+  }
+
+  function openHistory() {
+    const tb = h("tbody");
+    const fill = () => {
+      tb.replaceChildren(...(SESS.length ? SESS.map((s) => {
+        const reasons = s.failure_reasons || [];
+        const stLv = { COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[s.state] || "mute";
+        return h("tr", { class: "row", onclick: () => openSession(s.id) },
+          h("td", { class: "num" }, ftime(s.started_utc)),
+          h("td", null, s.name || s.id, s.read_only ? h("span", { class: "aux" }, "  只读") : null, reasons.length ? h("small", null, reasons.join("；")) : null),
+          h("td", { class: "r num" }, fdur(s.duration_s)), h("td", { class: "r num" }, fbytes(s.total_bytes ?? s.bag_bytes)),
+          h("td", null, h("span", { class: "tag " + tagCls[stLv], title: `${s.record_status}${s.stop_reason ? " · " + s.stop_reason : ""}` }, STATE_CN[s.state] || s.state)),
+          h("td", null, chip({ pass: "ok", warn: "warn", fail: "fail", none: "mute" }[s.quality], s.quality === "none" ? "—" : s.quality.toUpperCase())),
+          h("td", null, chip({ complete: "ok", running: "info", pending: "info", failed: "fail", missing: "fail", none: "mute" }[s.delivery], { complete: "已交付", running: "交付中", pending: "等待", failed: "失败", missing: "缺失", none: "—" }[s.delivery] || s.delivery)),
+          h("td", null, h("div", { class: "acts" },
+            h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openLogs(s.id); } }, "日志"),
+            h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openSession(s.id); } }, "报告"),
+            h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openDir(s.id); } }, "打开目录"))));
+    }) : [h("tr", null, h("td", { colspan: 8, class: "aux" }, "暂无会话")) ]));
+    };
+    fill();
+    openModal(`历史会话（${SESS.length}）`, h("table", null, h("thead", null, h("tr", null, ["采集时间", "会话名称", "录制时长", "数据大小", "录制状态", "质量", "交付", "操作"].map((t, i) => h("th", { class: i === 2 || i === 3 ? "r" : "" }, t)))), tb));
+  }
+  async function openDir(id) {
+    try {
+      const r = await api("/api/console/open", { method: "POST", body: { session: id } });
+      if (!r.ok) { ulog("ERROR", "打开目录被拒绝: " + errText(r)); return; }
+      const d = r.data || {};
+      if (d.ok) ulog("INFO", "已打开目录: " + d.opened);
+      else ulog("WARN", `无法自动打开目录${d.error ? "（" + d.error + "）" : ""}，路径: ${d.path || "(后端未返回)"}`);
+    } catch (e) { ulog("ERROR", "打开目录请求失败: " + netMsg(e)); }
+  }
+
+  /* ---- session detail (delivery / quality checks / manual actions) */
+  let detTimer = null;
+  async function openSession(id) {
+    const body = h("div", null, "载入中…");
+    const bar = h("div", { class: "tools" });
+    const box = openModal("会话详情 · " + id, h("div", null, bar, body));
+    const load = async () => {
+      try {
+        const r = await api("/api/console/session/" + encodeURIComponent(id), { timeout: 8000 });
+        if (!r.ok) { body.replaceChildren(h("div", { class: "errbox" }, "无法读取会话: " + errText(r))); return; }
+        renderDetail(id, r.data, bar, body);
+      } catch (e) { body.replaceChildren(h("div", { class: "errbox" }, "请求失败: " + netMsg(e))); }
+    };
+    await load();
+    clearInterval(detTimer); detTimer = setInterval(() => { if ($("#modal").hidden || !$("#modal").contains(box)) { clearInterval(detTimer); return; } load(); }, 3000);
+  }
+  async function sessionAction(id, kind, label, extra) {
+    if (S && S.job) { ulog("WARN", `${label} 未执行：另一任务正在运行 (${S.job.kind})`); return; }
+    ulog("INFO", `请求${label}: ${id}`);
+    const d = await post("/api/console/" + kind, Object.assign({ session: id }, extra || {}), label);
+    return d;
+  }
+  function renderDetail(id, D, bar, body) {
+    const sg = sig(D); if (body.dataset.sig === sg) return; body.dataset.sig = sg;
+    const sm = D.summary, p = D.panel || {}, a = sm.actions || {}, dl = p.delivery || {}, tt = p.totals || {};
+    const busyNow = !!(S && S.job);
+    bar.replaceChildren(
+      h("button", { type: "button", class: "btn", disabled: !a.deliver || busyNow, onclick: () => sessionAction(id, "deliver", "重试交付") }, "重试交付"),
+      h("button", { type: "button", class: "btn", disabled: !a.verify || busyNow, onclick: () => sessionAction(id, "verify", "SHA256 校验") }, "校验 SHA256"),
+      h("button", { type: "button", class: "btn", disabled: !a.inspect || busyNow, title: "inspect 使用独立输出目录，不修改交付目录", onclick: () => sessionAction(id, "inspect", "质量检测") }, "质量检测"),
+      h("button", { type: "button", class: "btn", onclick: () => openLogs(id, D.logs) }, "查看日志"),
+      h("button", { type: "button", class: "btn", onclick: () => openDir(id) }, "打开目录"),
+      D.recovery && D.recovery.repair_available ? h("button", { type: "button", class: "btn danger", style: "flex:none", onclick: () => openRepair(id, D.recovery) }, "人工恢复") : null,
+      h("span", { class: "aux" }, "质量检测输出到控制台独立目录，不修改会话目录；结果写入底部日志。"));
+    const parts = [];
+    parts.push(h("div", { class: "tools" }, chip(dl.level, "交付 " + String(dl.level || "?").toUpperCase()), h("span", null, dl.text || ""),
+      h("span", { class: "grow" }), h("span", { class: "tag " + tagCls[{ COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[sm.state] || "mute"] }, STATE_CN[sm.state] || sm.state),
+      h("span", { class: "aux mono" }, `${sm.record_status || ""}${sm.stop_reason ? " · " + sm.stop_reason : ""}`)));
+    parts.push(h("div", { class: "totals num" }, h("span", null, "消息数 ", h("b", null, num(tt.messages) ? tt.messages.toLocaleString("en-US") : "–")), h("span", null, "数据大小 ", h("b", null, fbytes(tt.data_bytes))),
+      h("span", null, "Bag ", h("b", null, fbytes(tt.bag_bytes))), h("span", null, "时长 ", h("b", null, fdur(sm.duration_s)))));
+    const finds = p.findings || [];
+    parts.push(h("div", { class: "sub" }, `WARN / FAIL 原因 (${finds.length})`));
+    parts.push(finds.length ? h("ul", { class: "list" }, finds.map((f) => h("li", null, chip(f.level, String(f.level).toUpperCase()), h("span", null, f.msg, f.id ? h("small", { class: "mono" }, f.id) : null)))) : h("div", { class: "aux" }, "无"));
+    parts.push(h("div", { class: "sub" }, "检查项（点击展开详情）"));
+    parts.push(...(p.checks || []).map((c) => {
+      const d = h("details", { class: "chk-d" });
+      d.append(h("summary", null, chip(c.level, String(c.level).toUpperCase()), h("b", null, c.title), h("span", { class: "sumtxt", title: c.summary || "" }, c.summary || "")));
+      d.append(h("div", { class: "dk" }, (c.details || []).flatMap((kv) => [h("span", null, kv.k), h("span", { class: "num" }, kv.v)])));
+      return d;
+    }));
+    const streams = p.streams || [];
+    if (streams.length) {
+      parts.push(h("div", { class: "sub" }, "数据流（频率 / 丢失率）"));
+      parts.push(h("table", null, h("thead", null, h("tr", null, ["角色", "消息数", "送达/名义 Hz", "丢失 %", "状态"].map((t, i) => h("th", { class: i && i < 4 ? "r" : "" }, t)))),
+        h("tbody", null, streams.map((s) => h("tr", { title: s.topic || "" }, h("td", null, s.role, s.note ? h("small", null, s.note) : null), h("td", { class: "r num" }, num(s.count) ? s.count.toLocaleString("en-US") : "–"),
+          h("td", { class: "r num" }, `${fnum(s.delivered_hz, 1)} / ${fnum(s.nominal_hz, 0)}`), h("td", { class: "r num" }, fnum(s.loss_pct, 2)), h("td", null, chip(s.level, String(s.level).toUpperCase())))))));
+    }
+    const ins = D.inspect;
+    if (ins) parts.push(h("div", { class: "sub" }, `最近一次质量检测: ${ins.result} @ ${ftime(ins.at)}`), h("div", { class: "aux mono" }, ins.diagnostics_path || ""));
+    body.replaceChildren(...parts);
+  }
+  function openRepair(id, rec) {
+    const phrase = rec.repair_confirm_phrase || "";
+    const inp = h("input", { type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "确认短语", placeholder: "输入上方短语" });
+    const go = h("button", { type: "button", class: "btn danger", style: "flex:none", disabled: true }, "执行人工恢复");
+    inp.addEventListener("input", () => { go.disabled = !(phrase && inp.value === phrase); });
+    go.addEventListener("click", async () => {
+      if (inp.value !== phrase) return; go.disabled = true;
+      const d = await sessionAction(id, "repair", "人工恢复", { confirm: inp.value });
+      if (d) closeModal(); else go.disabled = false;
+    });
+    openModal("人工恢复 · " + id, h("div", null,
+      h("p", null, "此操作会", h("b", null, "写入"), " metadata.yaml / manifest 等恢复文件。原始 DB3 数据文件", h("b", null, "不会被修改或删除"), "。"),
+      (rec.preserved_db3 || []).length ? h("p", null, "保留的原始 DB3：", h("span", { class: "mono" }, rec.preserved_db3.join(", "))) : null,
+      (rec.notes || []).length ? h("ul", null, rec.notes.map((n) => h("li", null, n))) : null,
+      h("p", null, "请手动输入下面的确认短语（需完全一致）才能启用按钮："), h("p", null, h("code", { class: "phrase" }, phrase)), inp),
+      [h("button", { type: "button", class: "btn", onclick: closeModal }, "取消"), go], true);
+    inp.focus();
+  }
+
+  /* ------------------------------------------------------------ start */
+  (async function init() {
+    try { const t = await (await fetch("/api/console/token", { cache: "no-store" })).json(); if (t.token) TOKEN = t.token; } catch (e) { /* keep meta token */ }
+    logBody.replaceChildren(h("div", { class: "empty" }, "正在读取日志…"));
+    stateTick(); sessTick(); pollLog();
+    const w = setInterval(() => { if (S && S.defaults && !defaultsApplied) { defaultsApplied = true; if (!inName.value) inName.placeholder = S.defaults.name; if (!inDur.value) inDur.value = S.defaults.duration_s; validate(); updateButtons(); clearInterval(w); } }, 200);
+  })();
+})();

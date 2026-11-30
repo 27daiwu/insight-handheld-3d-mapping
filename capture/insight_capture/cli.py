@@ -75,6 +75,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--light", action="store_true", help="statistics only for the small topics (imu, vio, camera_info, tf): never subscribe to image/depth streams (no previews)")
     s.add_argument("--allow-remote", action="store_true", help="allow binding a non-loopback address (exposes live data)")
 
+    s = sub.add_parser("console", help="宸镜 Insight Capture Console: Web UI (monitor + control) on http://127.0.0.1:8080; recorder stays a separate process")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8080)
+    s.add_argument("--prefix", help="camera topic prefix (default: auto-discover)")
+    s.add_argument("--preview-hz", type=float, default=10.0)
+    s.add_argument("--no-preview", action="store_true")
+    s.add_argument("--nice", type=int, default=10)
+    s.add_argument("--allow-remote", action="store_true", help="allow a non-loopback bind (exposes recording control!)")
+    s.add_argument("--history-root", action="append", help="extra READ-ONLY sessions root shown in the history (repeatable)")
+    s.add_argument("--mock", action="store_true", help="no ROS: synthetic frames/statistics (UI development and tests)")
+    s.add_argument("--mock-scenario", default="ok", choices=["ok", "disconnected"])
+
     s = sub.add_parser("deliver", help="(re)generate quality_report.json + SHA256SUMS for a finished session, or --verify it")
     s.add_argument("session", nargs="?")
     s.add_argument("--verify", action="store_true", help="only verify SHA256SUMS and the delivery files")
@@ -115,6 +127,9 @@ def main(argv=None) -> int:
         return replay(args)
     if args.cmd == "monitor":
         from .monitor.main import run
+        return run(args)
+    if args.cmd == "console":
+        from .console.main import run
         return run(args)
     if args.cmd == "deliver":
         from .dataset import deliver_cli

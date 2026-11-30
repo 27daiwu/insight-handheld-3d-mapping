@@ -1,8 +1,11 @@
 """record / stop: one independent session per recording, supervised rosbag2 recorder."""
 from __future__ import annotations
 
+import ctypes
 import json
 import os
+import resource
+import re
 import signal
 import subprocess
 import sys
@@ -18,9 +21,12 @@ from .session import (BAG, LOG, MANIFEST, PLAN, STATE, active_marker, active_ses
 
 MAX_BAG_SIZE = 2 * 1024**3
 CACHE = 256 * 1024**2
+EARLY_S = 10.0          # a recorder that dies within this many seconds is an "early failure" (start-up problem)
+READY_S = 3.0           # `record` only reports success once the recorder survived this long and printed "Recording..."
+TAIL_LINES = 30         # recorder.log lines kept in session.json / manifest.json after an abnormal exit
 
 
-def topic_list(disc: Discovery, image_mode: str, include_extra: bool) -> list[dict]:
+def topic_list(disc: Discovery, image_mode: str, include_extra: bool, qos: dict | None = None) -> list[dict]:
     """Flatten the chosen topics into [{role,name,type,required}] (depth only if publishing)."""
     prof_roles = {}
     out, seen = [], set()
@@ -32,12 +38,12 @@ def topic_list(disc: Discovery, image_mode: str, include_extra: bool) -> list[di
             if m.topic in seen:
                 continue
             seen.add(m.topic)
-            out.append({"role": role, "name": m.topic, "type": m.type, "pub_count": m.pub_count})
+            out.append({"role": role, "name": m.topic, "type": m.type, "pub_count": m.pub_count, "offered_qos": (qos or {}).get(m.topic, "")})
     if include_extra:
         for m in disc.extras:
             if m.topic not in seen:
                 seen.add(m.topic)
-                out.append({"role": "extra", "name": m.topic, "type": m.type, "pub_count": m.pub_count})
+                out.append({"role": "extra", "name": m.topic, "type": m.type, "pub_count": m.pub_count, "offered_qos": (qos or {}).get(m.topic, "")})
     return out
 
 
@@ -76,7 +82,8 @@ def start(args) -> int:
             print("\nREFUSING to record: preflight FAIL (use --force to override).", file=sys.stderr)
             return 2
 
-    topics = topic_list(disc, args.image_mode, args.include_extra)
+    topics = topic_list(disc, args.image_mode, args.include_extra,
+                        {i.name: i.qos for i in (ctx.get("topic_infos") or []) if getattr(i, "qos", "")})
     sid, sdir = new_session(root, args.name)
     probe = ctx.get("probe", {})
     for t in topics:
@@ -136,20 +143,81 @@ def start(args) -> int:
     p = subprocess.Popen([sys.executable, "-m", "insight_capture", "_supervise", str(sdir)],
                          stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
                          cwd=str(Path(__file__).resolve().parent.parent))
-    for _ in range(100):  # wait until supervisor reports 'recording'
+    for _ in range(200):  # wait until the supervisor reports a *running* recorder (or a failure), max 20 s
         st = read_json(sdir / STATE, {})
-        if st.get("status") == "recording" or p.poll() is not None:
+        if (st.get("status") == "recording" and st.get("phase") == "running") or st.get("status") in _ENDED \
+                or p.poll() is not None:
             break
         time.sleep(0.1)
     st = read_json(sdir / STATE, {})
-    if st.get("status") != "recording":
-        print(f"ERROR: recorder failed to start: see {sdir / LOG}", file=sys.stderr)
+    if not ((st.get("status") == "recording" and st.get("phase") == "running") or st.get("status") == "complete"):
+        fail = st.get("failure") or {}
+        print(f"ERROR: recorder failed to start ({st.get('stop_reason') or st.get('status')}): see {sdir / LOG}",
+              file=sys.stderr)
+        if fail.get("summary"):
+            print(f"  {fail['summary']}", file=sys.stderr)
+        for ln in (st.get("recorder_stderr_tail") or [])[-6:]:
+            print(f"  | {ln}", file=sys.stderr)
+        print(f"  session kept for diagnosis (bag/*.db3 is NOT deleted): {sdir}", file=sys.stderr)
         return 2
     print(f"\nrecording started: {sdir}\n  supervisor pid {p.pid}; stop with: insight-capture stop")
     return 0
 
 
 # --------------------------------------------------------------------------- supervisor
+_ENDED = ("complete", "stopped_abnormal", "finalize_failed")
+
+
+def _child_preexec():
+    """Runs in the forked recorder before exec: (1) allow core dumps (only useful when kernel.core_pattern works;
+    on this WSL2 it is `|/wsl-capture-crash`, which is missing), (2) ask the kernel to SIGINT the recorder if the
+    supervisor itself is SIGKILLed, so the bag is still closed cleanly instead of being orphaned."""
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        resource.setrlimit(resource.RLIMIT_CORE, (hard, hard))
+    except (ValueError, OSError):
+        pass
+    try:
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, int(signal.SIGINT))   # PR_SET_PDEATHSIG
+    except Exception:
+        pass
+
+
+def _log_tail(path: Path, n: int = TAIL_LINES) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 16384))
+            return f.read().decode("utf-8", "replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def classify_exit(rc: int | None, tail: list[str]) -> tuple[str, str]:
+    """-> (stop_reason, human summary). Only used for a recorder that exited on its own."""
+    text = "\n".join(tail)
+    sig = None
+    if rc is not None and rc < 0:
+        try:
+            sig = signal.Signals(-rc).name
+        except ValueError:
+            sig = f"signal {-rc}"
+    if rc == -int(signal.SIGABRT) and "SqliteException" in text:
+        m = re.search(r"SQLite error \((\d+)\)[^\n]*", text)
+        return ("recorder_crash_sqlite",
+                "rosbag2 recorder aborted (SIGABRT) with an uncaught SqliteException"
+                + (f" [{m.group(0)}]" if m else "")
+                + ": a message with an empty/NULL payload reached the sqlite3 writer (rosbag2 0.15.x bug, "
+                  "trigger on the DDS side unproven). The leading messages are kept in bag/*.db3; there is no metadata.yaml.")
+    if sig == "SIGABRT":
+        return "recorder_abort", "rosbag2 recorder aborted (SIGABRT): uncaught C++ exception/assert, see recorder_stderr_tail"
+    if sig == "SIGSEGV":
+        return "recorder_segv", "rosbag2 recorder crashed (SIGSEGV)"
+    if sig:
+        return f"recorder_exited_rc{rc}", f"rosbag2 recorder was killed by {sig}"
+    return f"recorder_exited_rc{rc}", f"rosbag2 recorder exited with code {rc}"
+
+
 class _Flag:
     stop = False
     reason = None
@@ -171,6 +239,9 @@ def supervise(sdir: Path) -> int:
     cmd = [plan["ros2"], "bag", "record", "-o", str(bag), "-s", "sqlite3",
            "-b", str(plan["max_bag_size"]), "--max-cache-size", str(plan["cache"]),
            "--include-unpublished-topics"] + [t["name"] for t in plan["topics"]]
+    ov = write_qos_overrides(sdir, plan["topics"])
+    if ov:
+        cmd += ["--qos-profile-overrides-path", str(ov)]
     flag = _Flag()
 
     def on_sig(signum, _f):
@@ -180,8 +251,10 @@ def supervise(sdir: Path) -> int:
     signal.signal(signal.SIGTERM, on_sig)
 
     logf = open(sdir / LOG, "a")
-    child = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    child = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             preexec_fn=_child_preexec)
     state["child_pid"] = child.pid
+    state["phase"] = "starting"          # -> "running" once the recorder printed "Recording..." and survived READY_S
     _event(sdir, state, "info", "started: " + " ".join(cmd))
     write_json(sdir / STATE, state)
 
@@ -190,10 +263,14 @@ def supervise(sdir: Path) -> int:
     last_size, last_growth = 0, time.monotonic()
     warned_disk = stalled = False
     reason, rc = None, None
+    summary = None
     while True:
         rc = child.poll()
         if rc is not None:
-            reason = reason or ("completed" if flag.stop else f"recorder_exited_rc{rc}")
+            if flag.stop:
+                reason = reason or "completed"
+            else:
+                reason, summary = classify_exit(rc, _log_tail(sdir / LOG))
             break
         if flag.stop:
             reason = flag.reason
@@ -211,6 +288,9 @@ def supervise(sdir: Path) -> int:
             warned_disk = True
             _event(sdir, state, "warn", f"free disk {free / 1e9:.1f} GB approaching minimum")
         size = bag_size(bag)
+        if state.get("phase") == "starting" and el >= READY_S and any("Recording..." in l for l in _log_tail(sdir / LOG)):
+            state["phase"] = "running"
+            _event(sdir, state, "info", f"recorder running (pid {child.pid})")
         if size > last_size:
             last_size, last_growth = size, time.monotonic()
             if stalled:
@@ -222,7 +302,7 @@ def supervise(sdir: Path) -> int:
         state.update(heartbeat_utc=utc_now(), bag_bytes=size, free_gb=round(free / 1e9, 2),
                      elapsed_s=round(el, 1))
         write_json(sdir / STATE, state)
-        time.sleep(1.0)
+        time.sleep(0.25 if el < EARLY_S else 1.0)   # detect start-up failures quickly
 
     if child.poll() is None:
         child.send_signal(signal.SIGINT)
@@ -233,6 +313,22 @@ def supervise(sdir: Path) -> int:
             child.kill(); child.wait()
             reason = (reason or "") + "+killed"
     rc = child.returncode
+    if rc not in (0, None) and reason in ("user_stop", "duration_reached", "completed"):
+        # the recorder crashed while flushing/closing after a *requested* stop: do NOT report a clean "complete"
+        reason, summary = classify_exit(rc, _log_tail(sdir / LOG))
+        summary = "while stopping: " + summary
+    if rc is not None and rc != 0 and not str(reason).startswith(("low_disk", "signal", "user_stop", "duration_reached")):
+        el_end = time.monotonic() - t0
+        tail = _log_tail(sdir / LOG)
+        state["failure"] = {"kind": reason, "rc": rc, "summary": summary or classify_exit(rc, tail)[1],
+                            "elapsed_s": round(el_end, 2), "early": el_end < EARLY_S,
+                            "core_pattern": _read1("/proc/sys/kernel/core_pattern"),
+                            "rosbag2": _read1_cmd(["dpkg-query", "-W", "-f=${Version}", "ros-humble-rosbag2-cpp"]),
+                            "rmw": os.environ.get("RMW_IMPLEMENTATION") or "default",
+                            "ros_domain_id": os.environ.get("ROS_DOMAIN_ID")}
+        state["recorder_stderr_tail"] = tail
+        _event(sdir, state, "error", ("EARLY FAILURE after %.1fs: " if el_end < EARLY_S else "recorder failed after %.1fs: ") % el_end
+               + state["failure"]["summary"])
     state["status"] = "finalizing"
     write_json(sdir / STATE, state)
     _finalize(sdir, state, reason, rc)
@@ -252,6 +348,50 @@ def supervise(sdir: Path) -> int:
     return 0 if reason in ("user_stop", "duration_reached", "completed") else 1
 
 
+def write_qos_overrides(sdir: Path, topics: list[dict]) -> Path | None:
+    """Pin the subscription QoS to what the publisher offered when `record` ran its preflight.
+
+    Why: `ros2 bag record` adapts its QoS from the publishers it knows *at the moment it subscribes*. In a fresh process that
+    graph can still be empty (endpoint discovery lags topic discovery), the recorder then subscribes RELIABLE/VOLATILE and
+    later logs "offering incompatible QoS. No messages will be sent": a BEST_EFFORT stream (IMU) or a latched TRANSIENT_LOCAL one
+    (/tf_static) is recorded with 0 messages. Observed in simulator runs (imu 0 msgs; tf_static 0 msgs). Only the two policies
+    that can make a subscription incompatible are overridden; depth/history stay rosbag2's defaults."""
+    lines = []
+    for t in topics:
+        q = (t.get("offered_qos") or "").split(",")
+        if len(q) != 1 or "/" not in q[0]:
+            continue                                  # unknown or mixed publishers: leave to rosbag2's own adaptation
+        rel, dur = q[0].split("/", 1)
+        o = {}
+        if rel == "best_effort":
+            o["reliability"] = "best_effort"
+        if dur == "transient_local":
+            o["durability"] = "transient_local"
+        if o:
+            lines.append(f"{t['name']}:")
+            o.update(history="keep_last", depth=10 if "reliability" in o else 1)      # rosbag2 rejects an override without history+depth
+            lines += [f"  {k}: {v}" for k, v in o.items()]
+    if not lines:
+        return None
+    p = sdir / "qos_overrides.yaml"
+    p.write_text("\n".join(lines) + "\n")
+    return p
+
+
+def _read1(path: str) -> str | None:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def _read1_cmd(cmd: list[str]) -> str | None:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def _finalize(sdir: Path, state: dict, reason: str, rc: int | None):
     from .inspect_cmd import finalize_manifest
     ok = reason in ("user_stop", "duration_reached", "completed")
@@ -261,6 +401,14 @@ def _finalize(sdir: Path, state: dict, reason: str, rc: int | None):
     except Exception as e:  # keep the state file honest even if manifest finalize fails
         _event(sdir, state, "error", f"manifest finalize failed: {e!r}")
         status = "finalize_failed"
+    if state.get("failure"):       # keep the evidence in the manifest too (the console/inspect read both files)
+        try:
+            from .session import MANIFEST as _M
+            m = read_json(sdir / _M, {})
+            m["recorder_failure"] = state["failure"] | {"stderr_tail": state.get("recorder_stderr_tail", [])}
+            write_json(sdir / _M, m)
+        except Exception as e:
+            _event(sdir, state, "warn", f"could not add recorder_failure to manifest: {e!r}")
     state.update(status=status, stop_reason=reason, ended_utc=utc_now(), child_rc=rc)
     write_json(sdir / STATE, state)
 
