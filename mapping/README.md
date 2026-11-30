@@ -83,3 +83,19 @@ One-click reconstruction of any capture session (SQLite3 or MCAP, read-only): se
 | `p14/depthq.py`, `p14/tsdf.py`, `p14/geomq.py` | depth noise analysis / filters, weighted CUDA TSDF (adaptive truncation), non-saturating map metrics |
 | `p14/routes.py`, `p14/compare_maps.py`, `p14/evalq.py`, `p14/scale_report.py` | route and map comparisons (GT-free metrics) |
 | `p14/baseline.py` | frozen P1.3 algorithm on any session; `p14/viewer.py` offline WebGL viewer |
+
+## P1.5 — compute-side productisation (`insight_mapping.p15`)
+```
+scripts/p15_console.sh [--port 8765] [--sessions-root ~/motion_datasets/mapping/sessions] [--data-dir work/console]   # Web 3-D reconstruction console (127.0.0.1)
+.venv/bin/python -m insight_mapping.p15.pipeline <session> --out <run_dir> --work <cache_dir> --params p.json         # same pipeline without the server
+.venv/bin/python -m insight_mapping.p15.meshq {analyze,cleanup,decimate,postprocess} ...                              # mesh diagnostics / clean-up / LODs
+.venv/bin/python -m insight_mapping.p15.absacc {template,check-reference,scale,depth,report,selfcheck} ...            # absolute scale / depth evaluation
+```
+| Topic | Module | Doc |
+|---|---|---|
+| Console (Flask backend, jobs, resource monitor, unified log, REST/SSE, static WebGL2 UI in `p15/web/`) | `p15/server.py jobs.py monitor.py logbus.py assets.py exports.py pipeline.py params.py web/` | `docs/P15_CONSOLE.md` |
+| Mesh quality (holes, floaters, breakage, texture check, clean-up, decimation; originals never modified) | `p15/meshq*.py` | `docs/P15_MESH_QUALITY.md` |
+| Block-wise TSDF with GPU budget (same voxel size, bounded VRAM) | `p15/blocktsdf.py budget.py bt_*.py` | `docs/P15_LARGE_SCENE.md` |
+| Absolute scale / depth accuracy tooling (evidence grades; self-consistency is never reported as accuracy) | `p15/absacc.py abs_*.py`, `config/p15_reference_template.yaml` | `docs/P15_ABSOLUTE_ACCURACY.md`, `docs/P15_NEXT_CAPTURE_REQUIREMENTS.md` |
+
+Absolute accuracy of the existing sessions is **not evaluated** (no independent reference was recorded); see the next-capture requirements.

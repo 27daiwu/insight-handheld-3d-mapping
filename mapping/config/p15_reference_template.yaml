@@ -1,0 +1,103 @@
+# P1.5 absolute-accuracy REFERENCE FILE (template).  Copy to <session>/reference.yaml (or anywhere) and fill in.
+# Validate with:  python -m insight_mapping.p15.absacc check-reference reference.yaml
+#
+# RULES (enforced by the tool, see docs/P15_ABSOLUTE_ACCURACY.md)
+#  * Only MEASURED values count.  "about 3 m", "standard door width", "I remember ~1.5 m" = grade D = REJECTED.
+#  * Every item needs a 1-sigma uncertainty `u` (metres).  No uncertainty -> rejected.
+#  * grade A: traceable instrument (laser distance meter, calibrated steel tape, total station, surveyed targets, mocap,
+#             printed fiducial board whose size was MEASURED) AND u <= 0.3 % of value (or <= 2 mm).
+#    grade B: tape measure / known-dimension object measured by the user; u <= 1 % of value.
+#    grade C: cross-sensor consistency (never write C here; it is produced by `selfcheck`, not by humans).
+#    grade D: estimate / memory / catalogue value -> rejected.
+#  * Units: metres, seconds, nanoseconds (header.stamp of the camera clock, as in the bag), degrees.
+#  * A tape/laser reading is NOT a 1-sigma: use the instrument's datasheet (+ reading/placing error, ~1-2 mm for a laser
+#    on a wall, ~2-5 mm for a tape over 3 m) combined in quadrature.  Write what you assumed in `notes`.
+
+dataset_id: 20261130_120506_room_loop      # session id (directory name of the session)
+created: "2026-12-01T10:00:00+08:00"
+operator: "name"
+instruments:                                # optional register: referenced from items by `instrument` text
+  - {name: "Bosch GLM 50-27 CG laser distance meter", serial: "XXXX", calibration_valid_until: "2027-06-30", u_spec_mm: 1.5}
+  - {name: "Stanley 5 m steel tape (class II)",       serial: "-",    u_spec_mm: 2.0}
+camera_calibration: {valid_date: "2026-11-01", note: "Insight 9 factory calibration, f=307.385 px, B=0.1001 m"}
+
+items:
+  # ---- 1. two points in the MAP <-> tape/laser length (scale / anisotropy).  a,b are map (VIO world, z-up) coordinates, or
+  #         link to a console measurement by id (then a/b/measured map distance come from measurements.json).
+  - id: len_corridor_3m
+    type: distance_points            # also: scale_bar, known_object (e.g. a table's tape-measured width)
+    value: 3.0412                    # MEASURED length, m
+    u: 0.0020                        # 1 sigma, m
+    grade: A
+    instrument: "laser distance meter Bosch GLM 50-27 (serial XXXX)"
+    by: "operator"
+    when: "2026-12-01T10:05:00+08:00"
+    measurement_id: "m3"             # console measurements.json id -> uses its a/b (map coordinates) ...
+    # a: [x, y, z]                   # ... or give map coordinates directly (VIO world)
+    # b: [x, y, z]
+    notes: "target plates on floor, centre of plate; beam on plate centre"
+
+  - id: table_width
+    type: known_object
+    value: 1.4010
+    u: 0.0030
+    grade: B
+    instrument: "tape measure 5 m (Stanley)"
+    measurement_id: "m7"
+    notes: "white table, long edge, outer edges"
+
+  # ---- 2. printed fiducial board of known size (depth accuracy + map-scale).  size is the MEASURED printed edge of one
+  #         marker (ArUco/AprilTag: black square outer edge; checkerboard: square size).
+  - id: board_A3_aruco
+    type: fiducial_board
+    grade: A
+    instrument: "printed board, edge measured with steel rule (calipers) at 4 sides"
+    by: "operator"
+    when: "2026-12-01T10:12:00+08:00"
+    params:
+      dictionary: DICT_4X4_50        # DICT_4X4_50 | DICT_5X5_100 | DICT_6X6_250 | DICT_APRILTAG_36h11 | CHECKERBOARD
+      marker_id: 7                   # for CHECKERBOARD: omit, give pattern: [cols, rows] of INNER corners and square_m
+      size_m: 0.2000                 # measured printed edge of the marker (outer black square)
+      size_u_m: 0.0005               # 1 sigma of that measurement (printing tolerance + reading)
+      # pattern: [9, 6]              # checkerboard inner corners (cols, rows)
+      # square_m: 0.040              # checkerboard square (use size_m/size_u_m for the same purpose)
+      flatness_u_m: 0.0005           # optional: out-of-plane deviation (mounted on rigid board), 1 sigma
+    notes: "mounted on 5 mm foam-core/aluminium, flat to <0.5 mm"
+
+  # ---- 3. sensor-to-plane distance by laser at a (static) station: depth bias vs range.
+  - id: wall_1p5m_station3
+    type: plane_distance
+    value: 1.5023                    # laser distance from the REFERENCE POINT to the wall (perpendicular), m
+    u: 0.0020
+    grade: A
+    instrument: "laser distance meter Bosch GLM 50-27"
+    t0_ns: 125300000000              # camera-clock stamps [t0,t1] of the static segment (header.stamp)
+    t1_ns: 135300000000
+    params:
+      sensor_offset_m: 0.0150        # how far the LEFT IR optical centre lies BEHIND the plane the laser reading starts from (e.g. camera front glass), m (measured/CAD); z_ref = value + offset
+      sensor_offset_u_m: 0.0030
+      aim_deg_u: 2.0                 # 1 sigma of laser-vs-camera-axis alignment, deg
+      roi: [0.35, 0.35, 0.65, 0.65]  # optional fractional ROI (x0,y0,x1,y1) of the depth image used (default: centre 30 %)
+    notes: "tripod, camera optical axis nearly perpendicular to the wall; laser beam on the wall at the image centre"
+
+  # ---- 4. path of known length (VIO/trajectory length), e.g. walk along a taped line.
+  - id: track_5m
+    type: trajectory_length
+    value: 5.000
+    u: 0.003
+    grade: B
+    instrument: "tape laid on floor"
+    t0_ns: 140000000000
+    t1_ns: 150000000000
+    notes: "camera moved along the tape start->end mark, straight; comparison is along-track displacement, not path length"
+
+  # ---- 5. loop returned to a surveyed mark: start==end position (after closing at marker). value 0, u = marking accuracy.
+  - id: loop_return_mark
+    type: closed_loop_known_return
+    value: 0.0
+    u: 0.005
+    grade: B
+    instrument: "floor marker + plumb/visual alignment"
+    t0_ns: 118000000000              # time at the start mark
+    t1_ns: 190000000000              # time at the end mark
+    notes: "NOTE: this only tests drift of the trajectory; it says nothing about absolute SCALE (a uniformly scaled loop also closes)"
