@@ -53,24 +53,42 @@
   const logBody = $("#logBody");
   let logSeq = 0, logLines = 0, logFilter = "ALL";
   const LVL = { INFO: 0, WARN: 1, ERROR: 2 };
-  function logLine(level, src, msg, t, local) {
+  const logDetail = $("#logDetail");
+  logDetail.checked = !!prefs.logDetail;
+  function applyLogVis(line) {
+    line.hidden = (line.dataset.detail === "1" && !logDetail.checked) || (logFilter !== "ALL" && LVL[line.dataset.lv] < LVL[logFilter]);
+  }
+  function logCounts() {
+    const all = logBody.querySelectorAll(".ll"); let hid = 0;
+    for (const l of all) if (l.dataset.detail === "1" && !logDetail.checked) hid++;
+    $("#logCount").textContent = `最近 ${all.length - hid} 条` + (hid ? `（另有 ${hid} 条详情已折叠）` : "");
+  }
+  // detail: true = hidden by default (recovery stage lines, per-topic diagnostics, progress); consecutive identical lines are merged into one with "×N"
+  function logLine(level, src, msg, t, local, detail) {
     level = LVL[level] != null ? level : "INFO";
+    const last = logBody.lastElementChild;
+    if (last && last.classList.contains("ll") && last.dataset.key === level + "|" + src + "|" + msg) {
+      const n = (parseInt(last.dataset.n || "1", 10) || 1) + 1; last.dataset.n = n;
+      let c = last.querySelector(".rep"); if (!c) { c = h("span", { class: "rep" }); last.querySelector(".m").append(c); }
+      c.textContent = ` ×${n}`; return;
+    }
     const d = t ? dateOf(t) : new Date();
-    const line = h("div", { class: `ll ${level}${local ? " ui" : ""}`, "data-lv": level },
+    const line = h("div", { class: `ll ${level}${local ? " ui" : ""}`, "data-lv": level, "data-key": level + "|" + src + "|" + msg, "data-detail": detail ? "1" : "0" },
       h("span", { class: "t num" }, d ? `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fclock(d)}` : "–"),
       h("span", { class: "lv" }, level), h("span", { class: "src" }, src || ""), h("span", { class: "m" }, msg));
-    line.hidden = LVL[level] < LVL[logFilter] && logFilter !== "ALL";
+    applyLogVis(line);
     const stick = $("#logAuto").checked;
     const empty = logBody.querySelector(".empty"); if (empty) empty.remove();
     logBody.append(line); logLines++;
-    while (logBody.children.length > LOG_MAX) { logBody.firstChild.remove(); }
+    while (logBody.children.length > LOG_MAX * 2) { logBody.firstChild.remove(); }
     if (stick) logBody.scrollTop = logBody.scrollHeight;
-    $("#logCount").textContent = `最近 ${Math.min(logBody.children.length, LOG_MAX)} 条`;
+    logCounts();
   }
-  const ulog = (level, msg) => logLine(level, "ui", msg, null, true);       // browser-side event (never replaces server log)
+  logDetail.addEventListener("change", () => { prefs.logDetail = logDetail.checked; savePrefs(); for (const l of logBody.querySelectorAll(".ll")) applyLogVis(l); logCounts(); if (logDetail.checked || $("#logAuto").checked) logBody.scrollTop = logBody.scrollHeight; });
+  const ulog = (level, msg) => logLine(level, "ui", msg, null, true, level === "INFO");       // browser-side event (never replaces server log)
   const onceMsg = new Map();
   function ulogOnce(key, level, msg) { if (onceMsg.get(key) === msg) return; onceMsg.set(key, msg); ulog(level, msg); }
-  $("#logFilter").addEventListener("change", (e) => { logFilter = e.target.value; for (const l of logBody.children) l.hidden = logFilter !== "ALL" && LVL[l.dataset.lv] < LVL[logFilter]; });
+  $("#logFilter").addEventListener("change", (e) => { logFilter = e.target.value; for (const l of logBody.querySelectorAll(".ll")) applyLogVis(l); logCounts(); });
   $("#bLogClear").addEventListener("click", () => { logBody.replaceChildren(h("div", { class: "empty" }, "显示已清空（磁盘上的日志未受影响；点「完整日志」可重新查看）")); $("#logCount").textContent = ""; });
   $("#bLogFull").addEventListener("click", openFullLog);
   async function pollLog() {
@@ -79,7 +97,7 @@
       const r = await api(`/api/console/log?after=${logSeq}&limit=${first ? LOG_MAX : 300}`, { timeout: 4000 });
       if (r.ok && r.data) {
         if (r.data.last_seq < logSeq) { logSeq = 0; }                       // log was rotated / reset
-        for (const e of r.data.events || []) { logLine(e.level, e.src, e.msg, e.t, false); logSeq = Math.max(logSeq, e.seq); }
+        for (const e of r.data.events || []) { logLine(e.level, e.src, e.msg, e.t, false, !!e.detail); logSeq = Math.max(logSeq, e.seq); }
         logSeq = Math.max(logSeq, r.data.last_seq || 0);
       }
     } catch (e) { /* backend-lost is reported by the state loop */ }
@@ -118,6 +136,14 @@
   /* ------------------------------------------------------------ header */
   const tick = () => { const d = new Date(); $("#clock").textContent = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${fclock(d)}`; };
   setInterval(tick, 1000); tick();
+  // camera stage (monitor/camstate.py): 8 steps shown as text + a small stepper
+  const STAGES = ["absent", "net", "dds", "discovered", "first_data", "recovering", "previews", "connected"];
+  const STAGE_LV = { absent: "fail", net: "info", dds: "info", discovered: "warn", first_data: "warn", recovering: "warn", previews: "warn", connected: "ok", degraded: "warn", lost: "fail" };
+  const stageLevel = (cam) => STAGE_LV[cam.stage] || ({ connected: "ok", degraded: "warn", waiting_for_data: "warn", disconnected: "fail" }[cam.status] || "");
+  const stageShort = (cam) => ({ absent: "等待连接", net: "等待话题", dds: "等待话题", discovered: "已发现话题", first_data: "恢复中", previews: "恢复中", connected: "已连接", degraded: "部分异常", lost: "已中断" }[cam.stage]
+    || (cam.stage === "recovering" ? `恢复中 ${cam.core_ok}/${cam.core_total}` : cam.stage_text || "–"));
+  const stageLong = (cam) => ({ absent: "等待相机连接", net: "等待相机话题", dds: "等待相机话题", discovered: "已发现话题", first_data: "恢复中", previews: "恢复中", connected: "相机已连接", degraded: "部分异常", lost: "连接中断" }[cam.stage]
+    || (cam.stage === "recovering" ? `恢复中 ${cam.core_ok}/${cam.core_total}` : cam.stage_text || "–"));
   function setPill(id, cls, text, title) { const e = $(id); e.className = "pill " + (cls ? "s-" + cls : ""); $("b", e).textContent = text; if (title != null) e.title = title; }
   function setBackend(ok, why) {
     if (backendOk !== ok) {
@@ -170,8 +196,8 @@
     tg.className = "tag " + ({ IDLE: "t-mute", PREFLIGHT: "t-info", RECORDING: "t-rec", FINALIZING: "t-warn", COMPLETE: "t-ok", FAILED: "t-fail" }[st] || "t-mute");
     $("#stDetail").textContent = d.state_detail || ""; $("#stDetail").title = d.state_detail || "";
     // three independent statuses
-    setPill("#pillCamera", { connected: "ok", degraded: "warn", waiting_for_data: "warn", disconnected: "fail" }[cam.status] || "", { connected: "已连接", degraded: "部分异常", waiting_for_data: "等待数据", disconnected: "未连接" }[cam.status] || "–", cam.detail || "");
-    setPill("#pillRos", disc.found ? (disc.core_state === "ok" ? "ok" : disc.core_state) : "fail", disc.found ? `核心 ${disc.core_ok}/${disc.core_total}` : "未发现", disc.note || "");
+    setPill("#pillCamera", stageLevel(cam), (d.state === "RECORDING" && cam.stage === "connected") ? "录制中" : stageShort(cam), (cam.stage_text || "") + (cam.detail ? " — " + cam.detail : ""));
+    setPill("#pillRos", disc.found ? (disc.core_state === "ok" ? "ok" : disc.core_state) : "fail", disc.found ? `${disc.core_ok}/${disc.core_total}` : "未发现", disc.note || "");
     if (d.preview) { previewOn = !!d.preview.enabled; previewHz = Math.max(0.5, d.preview.hz || 5); $("#bPause").textContent = previewOn ? "暂停预览" : "继续预览"; $("#bDepth").textContent = "Depth: " + (d.preview.depth_mode || "gray"); }
     renderDevice(dev); renderRecording(d); renderQuality(d); renderSession(d); updateButtons();
   }
@@ -182,21 +208,48 @@
   function renderDevice(dev) {
     const cam = dev.camera || {}, disc = cam.discovery || {}, dk = dev.disk || {}, ros = dev.ros || {};
     const rows = [];
-    rows.push(...kvRow("相机连接", { connected: "已连接", degraded: "部分异常", waiting_for_data: "等待数据", disconnected: "未连接" }[cam.status] || "–", { connected: "ok", degraded: "warn", waiting_for_data: "warn", disconnected: "fail" }[cam.status], cam.detail));
-    rows.push(...kvRow("话题发现", disc.found ? `${disc.prefix || ""}` : "未发现", disc.found ? "ok" : "fail", disc.note));
-    rows.push(...kvRow("核心话题", disc.core_total ? `${disc.core_ok} / ${disc.core_total}` : "–", disc.core_total ? disc.core_state : "fail", disc.missing && disc.missing.length && disc.core_ok < disc.core_total ? `缺少或无数据: ${disc.missing.join(", ")}` : ""));
-    rows.push(...kvRow("ROS Domain", `${ros.domain_id ?? "–"} · localhost_only=${ros.localhost_only ?? "–"}`, ros.monitor_ok === false ? "fail" : null, ros.rmw));
+    rows.push(...kvRow("相机连接", stageLong(cam), stageLevel(cam), (cam.stage_text || "") + (cam.detail ? "\n" + cam.detail : "")));
+    if (cam.stage && !["connected", "absent", "degraded", "lost"].includes(cam.stage)) {
+      const at = Math.max(0, STAGES.indexOf(cam.stage));
+      rows.push(h("div", { class: "stepper", title: cam.stage_text || "" }, STAGES.map((k, i) => h("i", { class: i < at ? "done" : i === at ? "cur" : "" }))));
+    }
+    rows.push(...kvRow("话题发现", disc.found ? (disc.prefix || "已发现") : "未发现", disc.found ? "ok" : "fail", disc.note));
+    rows.push(...kvRow("核心数据", disc.core_total ? `${disc.core_ok} / ${disc.core_total}` : "–", disc.core_total ? disc.core_state : "fail", disc.missing && disc.missing.length && disc.core_ok < disc.core_total ? `缺少或无数据: ${disc.missing.join(", ")}` : "核心话题均有新鲜有效数据"));
+    rows.push(...kvRow("ROS Domain", `${ros.domain_id ?? "–"}`, ros.monitor_ok === false ? "fail" : null, `localhost_only=${ros.localhost_only ?? "–"}；${ros.rmw || ""}`));
     rows.push(...kvRow("固件版本", dev.firmware ? dev.firmware : "未知", dev.firmware ? null : "warn", dev.firmware_source ? "来源: " + dev.firmware_source : "相机 Web API 不可达且无历史记录"));
     rows.push(...kvRow("磁盘剩余", dk.free_gb != null ? `${fnum(dk.free_gb, 1)} GB` : "–", { ok: "ok", warn: "warn", low: "fail" }[dk.level], dk.path ? `${dk.path}（安全下限 ${dk.min_free_gb} GB）` : ""));
-    const odd = (dev.topics || []).filter((t) => t.level !== "ok");
-    if (odd.length) {
-      rows.push(h("div", { class: "sep" }));
-      for (const t of odd) rows.push(...kvRow(t.role, t.delivered_hz != null ? `${fnum(t.delivered_hz, 1)} / ${fnum(t.nominal_hz, 0)} Hz` : (t.status === "no_data" ? "无数据" : t.status), t.level === "fail" ? "fail" : "warn", t.note || `${t.topic} (${t.status})`));
-    }
-    const sg = sig(rows.map((n) => n.textContent || ""));
+    const dp = (dev.topics || []).find((t) => t.role === "depth");
+    if (dp && dp.delivered_hz != null) rows.push(...kvRow("Depth", `${fnum(dp.delivered_hz, 1)} / ${fnum(dp.nominal_hz, 0)} Hz`, dp.level === "ok" ? null : "warn", dp.note || dp.topic).map((n) => { n.classList.add("opt"); return n; }));
+    const sg = sig(rows.map((n) => n.textContent + (n.className || "") + (n.firstChild && n.firstChild.className || "")));
     const dl = $("#devList");
     if (dl.dataset.sig !== sg) { dl.dataset.sig = sg; dl.replaceChildren(...rows); }
   }
+  // second level: per-topic status, recovery stages, ROS / network info
+  function openDeviceDetail() {
+    const dev = (S && S.device) || {}, cam = dev.camera || {}, net = dev.net || {}, rec = dev.recovery || {}, ros = dev.ros || {};
+    const stTxt = { ok: "正常", slow: "频率偏低", stale: "数据中断", no_data: "无数据", invalid: "只有无效消息" };
+    const body = h("div", null);
+    body.append(h("div", { class: "sub" }, "相机状态"),
+      h("div", { class: "dk" }, ...[["阶段", cam.stage_text || "–"], ["说明", cam.detail || "–"], ["核心数据", `${cam.core_ok ?? "–"} / ${cam.core_total ?? "–"}`], ["话题前缀", (cam.discovery || {}).prefix || "未发现"],
+        ["ROS Domain", `${ros.domain_id ?? "–"}（localhost_only=${ros.localhost_only ?? "–"}，${ros.rmw || ""}）`], ["本机网卡", Object.entries(net.interfaces || {}).map(([k, v]) => `${k} ${v}`).join("，") || "–"],
+        ["DDS 参与者已知网卡", Object.entries(net.participant_interfaces || {}).map(([k, v]) => `${k} ${v}`).join("，") || "–"], ["因网卡变化重建次数", String(net.net_restarts ?? 0)]].flatMap(([k, v]) => [h("span", null, k), h("span", { class: "num" }, v)])));
+    const ts = dev.topics || [];
+    body.append(h("div", { class: "sub" }, `逐话题状态（${ts.length}）`),
+      ts.length ? h("table", null, h("thead", null, h("tr", null, ["角色", "话题", "状态", "频率 Hz（送达/名义）", "距上条 s", "消息数", "无效"].map((t, i) => h("th", { class: i > 2 ? "r" : "" }, t)))),
+        h("tbody", null, ts.map((t) => h("tr", { title: t.note || "" }, h("td", null, t.role), h("td", { class: "mono" }, t.topic),
+          h("td", null, chip(t.level, (stTxt[t.status] || t.status) + (t.static ? "（静态）" : ""))),
+          h("td", { class: "r num" }, t.delivered_hz != null ? `${fnum(t.delivered_hz, 1)} / ${fnum(t.nominal_hz, 0)}` : "–"), h("td", { class: "r num" }, t.age_s != null ? fnum(t.age_s, 1) : "–"),
+          h("td", { class: "r num" }, String(t.count ?? 0)), h("td", { class: "r num" }, String(t.invalid || 0)))))) : h("div", { class: "aux" }, "尚未发现相机话题"));
+    const eps = ([rec.current].filter(Boolean)).concat((rec.history || []).slice().reverse());
+    const names = { net_up: "已发现网络接口", participant_ready: "DDS 已重建", camera_reachable: "相机网络可达", ros_discovery: "已发现相机话题", first_valid: "已收到首个有效消息", core_recovered: "核心话题恢复", preview_recovered: "四路预览恢复" };
+    body.append(h("div", { class: "sub" }, "最近恢复过程（各阶段耗时）"));
+    if (!eps.length) body.append(h("div", { class: "aux" }, "本次运行尚无恢复记录"));
+    for (const ep of eps) body.append(h("div", { class: "dk" }, ...ep.stages.flatMap((x) => [h("span", null, `+${x.t_s.toFixed(1)} s`), h("span", null, `${names[x.stage] || x.stage}（距上一阶段 ${x.dt_s.toFixed(1)} s）${x.detail ? " · " + x.detail : ""}`)]),
+      h("span", null, ep.age_s != null ? "进行中" : "合计"), h("span", { class: "num" }, ep.age_s != null ? `${ep.age_s.toFixed(1)} s` : `${ep.total_s.toFixed(1)} s`)));
+    if ((ros.monitor_errors || []).length) body.append(h("div", { class: "sub" }, "监控诊断"), h("pre", null, ros.monitor_errors.join("\n")));
+    openModal("设备状态详情", body);
+  }
+  $("#bDevDetail").addEventListener("click", openDeviceDetail);
 
   /* ------------------------------------------------------------ recording control */
   const inName = $("#inName"), inDur = $("#inDur");
@@ -269,21 +322,21 @@
     const s = d.session, box = $("#sessBox");
     const nodes = [];
     const cur = !!d.session_current;
-    nodes.push(h("div", { class: "aux" }, cur ? "当前会话" : "最近会话（历史）"));
+    nodes.push(h("div", { class: "subhead" }, h("b", null, cur ? "当前录制" : "历史录制")));
     if (!s) nodes.push(h("div", { class: "aux" }, "暂无会话"));
     else {
       const stLv = cur ? ({ COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[s.state] || "mute") : "mute";
-      nodes.push(h("div", { class: "row" }, h("span", { class: "nm", title: s.id }, s.name || s.id), h("span", { class: "tag " + tagCls[stLv] }, (cur ? "" : "历史 · ") + (STATE_CN[s.state] || s.state))));
-      nodes.push(h("div", { class: "row" },
+      nodes.push(h("div", { class: "row head" }, h("span", { class: "nm", title: s.id }, s.name || s.id), h("span", { class: "tag " + tagCls[stLv], title: (s.failure_reasons || []).join("；") }, (cur ? "" : "历史 · ") + (STATE_CN[s.state] || s.state))));
+      nodes.push(h("div", { class: "row chips" },
         chip(s.delivery === "complete" ? "ok" : s.delivery === "running" || s.delivery === "pending" ? "info" : s.delivery === "none" ? "mute" : "fail", "交付 " + ({ complete: "完成", running: "进行中", pending: "等待", failed: "失败", missing: "缺失", none: "—" }[s.delivery] || s.delivery)),
         chip({ ok: "ok", failed: "fail", unverified: "warn", none: "mute" }[s.sha], "SHA256 " + ({ ok: "OK", failed: "FAIL", unverified: "未校验", none: "—" }[s.sha] || s.sha)),
         chip({ pass: "ok", warn: "warn", fail: "fail", none: "mute" }[s.quality], "质量 " + (s.quality === "none" ? "—" : s.quality.toUpperCase()))));
       if (s.state === "FAILED" && s.failure_reasons && s.failure_reasons.length) nodes.push(h("div", { class: "why" }, s.failure_reasons.slice(0, 3).join("；")));
     }
     const needAck = cur && s && (s.state === "FAILED" || s.state === "COMPLETE");
-    nodes.push(h("div", { class: "acts" }, h("button", { type: "button", class: "btn", onclick: () => openHistory() }, "历史会话"),
+    nodes.push(h("div", { class: "acts" }, h("button", { type: "button", class: "btn", onclick: () => openHistory() }, "历史录制"),
       needAck ? h("button", { type: "button", class: "btn", title: "清除顶栏的失败/完成提示（不删除任何数据）", onclick: async () => { await post("/api/console/ack", { session: s.id }, "清除提示"); } }, "清除提示") : null,
-      s ? h("button", { type: "button", class: "btn", onclick: () => openSession(s.id) }, "会话详情") : null));
+      s ? h("button", { type: "button", class: "btn", onclick: () => openSession(s.id) }, "录制详情") : null));
     const sg = sig([s, cur, nodes.length]);
     if (box.dataset.sig !== sg) { box.dataset.sig = sg; box.replaceChildren(...nodes); }
   }
@@ -293,62 +346,82 @@
   // Boxes follow the REAL stream orientation (width/height from each frame). The camera publishes portrait frames
   // (RGB 1088x1920, stereo/depth 544x640; vendor docs say landscape) — a fixed landscape box would letter-box them.
   const DEFAULT_ASPECT = { rgb: 1088 / 1920, stereo_left: 544 / 640, stereo_right: 544 / 640, depth: 544 / 640 };
-  const HEAD = 30, GAP = 10;
+    // >=1300 px: 1x4 row - every card has the pictures' own aspect ratio and the SAME height (whole picture, no stretching, no cropping, no letter-boxing);
+  // the row is centred in the free area. <1300 px: 2x2 with equal cards (pure CSS). The log is a short full-width strip at the bottom in both layouts.
+  const wideMq = window.matchMedia("(min-width:1300px)");
+  const HEAD = 32, GAP = 10;
   function layoutImages() {
-    const g = $("#imgs"), W = g.clientWidth, H = g.clientHeight;
-    if (W < 50 || H < 50) return;
-    const order = ROLES.map(([r]) => imgs.get(r)), a = order.map((v) => v.aspect);
-    const rowFit = Math.min((W - GAP * 3) / a.reduce((x, y) => x + y, 0), H - HEAD);                      // 1 x 4
-    const r1 = a[0] + a[1], r2 = a[2] + a[3];
-    const gridFit = Math.min((W - GAP) / Math.max(r1, r2), (H - GAP - 2 * HEAD) / 2);                      // 2 x 2
-    const useRow = rowFit * rowFit * a.reduce((x, y) => x + y, 0) >= gridFit * gridFit * (r1 + r2);
-    const hh = Math.floor(useRow ? rowFit : gridFit);
-    order.forEach((v, i) => { v.cell.style.width = Math.floor(a[i] * hh) + "px"; v.cell.style.height = hh + HEAD + "px"; });
-    if (useRow) { g.style.gridTemplateColumns = order.map((v, i) => Math.floor(a[i] * hh) + "px").join(" "); g.style.gridTemplateRows = (hh + HEAD) + "px"; g.dataset.layout = "row"; order.forEach((v, i) => { v.cell.style.gridColumn = i + 1; v.cell.style.gridRow = 1; }); }
-    else {
-      g.style.gridTemplateColumns = Math.floor(Math.max(a[0], a[2]) * hh) + "px " + Math.floor(Math.max(a[1], a[3]) * hh) + "px"; g.style.gridTemplateRows = `${hh + HEAD}px ${hh + HEAD}px`; g.dataset.layout = "grid";
-      order.forEach((v, i) => { v.cell.style.gridColumn = (i % 2) + 1; v.cell.style.gridRow = Math.floor(i / 2) + 1; });
+    const g = $("#imgs"), order = ROLES.map(([r]) => imgs.get(r));
+    if (!order.every(Boolean)) return;
+    if (!wideMq.matches) {
+      g.style.gridTemplateColumns = g.style.gridTemplateRows = ""; g.dataset.layout = "grid";
+      order.forEach((v) => { v.cell.style.width = v.cell.style.height = v.cell.style.gridRow = v.cell.style.gridColumn = ""; }); return;
     }
+    const W = g.clientWidth, H = g.clientHeight, a = order.map((v) => v.aspect), sum = a.reduce((x, y) => x + y, 0);
+    if (W < 100 || H < 100) return;
+    const hh = Math.floor(Math.max(100, Math.min((W - 3 * GAP) / sum, H - HEAD)));
+    g.dataset.layout = "row"; g.style.gridTemplateRows = hh + HEAD + "px";
+    g.style.gridTemplateColumns = a.map((x) => Math.floor(x * hh) + "px").join(" ");
+    order.forEach((v, i) => { v.cell.style.width = Math.floor(a[i] * hh) + "px"; v.cell.style.height = hh + HEAD + "px"; v.cell.style.gridRow = 1; v.cell.style.gridColumn = i + 1; });
   }
+  if (window.ResizeObserver) new ResizeObserver(() => layoutImages()).observe($("#imgs"));
+  // display strategy: contain (whole picture, default) or cover (fill the card, edges may be cropped); global button + double-click on one card
+  prefs.fit = prefs.fit === "cover" ? "cover" : "contain"; prefs.fitRole = prefs.fitRole || {};
+  const fitOf = (role) => prefs.fitRole[role] || prefs.fit;
+  function applyFit() {
+    for (const [role, v] of imgs) { v.wrap.dataset.fit = fitOf(role); v.cell.title = "双击切换：完整 / 铺满"; }
+    $("#bFit").textContent = "画面：" + (prefs.fit === "cover" ? "铺满" : "完整");
+  }
+  $("#bFit").addEventListener("click", () => { prefs.fit = prefs.fit === "cover" ? "contain" : "cover"; prefs.fitRole = {}; savePrefs(); applyFit(); });
   function setAspect(role, w, h) {
     const v = imgs.get(role); if (!(w > 0 && h > 0)) return;
     const a = w / h; if (Math.abs(a - v.aspect) / v.aspect > 0.01) { v.aspect = a; layoutImages(); }
   }
   window.addEventListener("resize", () => layoutImages());
+  wideMq.addEventListener("change", () => layoutImages());
   (function build() {
     const g = $("#imgs");
     for (const [role, label] of ROLES) {
       const img = h("img", { alt: label + " 实时预览", draggable: "false" });
-      const ovT = h("b"), ovD = h("div"), ovS = h("small");
-      const ov = h("div", { class: "overlay" }, h("div", null, ovT, ovD, ovS));
+      const ovT = h("b"), ovI = h("span", { class: "ovinfo", hidden: true }, "ⓘ");
+      const ov = h("div", { class: "overlay" }, h("div", null, ovT), ovI);
       const cap = h("span", { class: "cap" }, "");
       const wrap = h("div", { class: "imgwrap empty" }, img, ov);
       g.append(h("div", { class: "cell" }, h("div", { class: "cellhead" }, h("b", null, label), cap), wrap));
       const cell = g.lastChild;
-      imgs.set(role, { img, cap, wrap, ov, ovT, ovD, ovS, cell, has: false, lastMsg: "", aspect: DEFAULT_ASPECT[role] });
+      imgs.set(role, { img, cap, wrap, ov, ovT, ovI, cell, has: false, lastMsg: "", aspect: DEFAULT_ASPECT[role] });
       frameLoop(role);
+      cell.addEventListener("dblclick", () => { prefs.fitRole[role] = fitOf(role) === "cover" ? "contain" : "cover"; savePrefs(); applyFit(); });
     }
-    layoutImages();
+    layoutImages(); applyFit();
   })();
+  // Overlay on a preview = ONE short phrase. Explanations (causes, ROS topic paths, advice) live in the tooltip (ⓘ), the device details and the log.
   function overlay(role, kind, title, detail, sub) {
-    const v = imgs.get(role);
-    v.ov.className = "overlay " + kind; v.ovT.textContent = title; v.ovD.textContent = detail || ""; v.ovS.textContent = sub || "";
+    const v = imgs.get(role), tip = [detail, sub].filter(Boolean).join("\n");
+    v.ov.className = "overlay " + kind; v.ovT.textContent = title;
+    v.ovI.hidden = !tip; v.ovI.title = tip; v.ov.title = tip;
     v.wrap.classList.toggle("empty", !v.has); v.wrap.classList.toggle("dim", v.has);
   }
   function clearOverlay(role) { const v = imgs.get(role); v.wrap.classList.remove("empty", "dim"); }
-  // why is there no frame? — separate the three causes: backend / ROS discovery / topic
+  // why is there no frame? — short phrase for the card + longer text for the tooltip
   function whyNoFrame(role) {
     if (backendOk === false) return ["err", "Web 后端失联", `无法连接 ${location.origin}：${lastBackendErr || "请求失败"}。页面会自动重连；录制进程不受影响。`];
     const dev = S && S.device;
-    if (!dev) return ["mute", "等待后端状态…", ""];
+    if (!dev) return ["mute", "等待后端状态", ""];
     const cam = dev.camera || {}, disc = cam.discovery || {};
-    if (!disc.found) return ["err", "ROS 未发现相机话题", (disc.note || "") + `（ROS_DOMAIN_ID=${dev.ros && dev.ros.domain_id}）`, "这不是 Web 后端故障：后端正常，但看不到相机发布的话题"];
+    if (!disc.found) {
+      const waiting = ["net", "dds"].includes(cam.stage);
+      return [waiting || cam.stage === "absent" ? "mute" : "err", waiting ? "等待相机话题" : (cam.stage === "absent" ? "等待相机连接" : "未发现相机话题"), (disc.note || "") + `（ROS_DOMAIN_ID=${dev.ros && dev.ros.domain_id}）。这不是 Web 后端故障：后端正常，但看不到相机发布的话题。`];
+    }
     const t = (dev.topics || []).find((x) => x.role === role);
-    if (!t) return ["warn", "该话题未被发现", `${role} 话题不在当前 ROS 图中`];
-    if (t.status === "invalid") return ["warn", "话题存在但只收到无效消息", `${t.topic}：${t.invalid || 0} 条消息为空/解码失败（${t.note || "不计为数据"}）`, ""];
-    if (cam.status === "waiting_for_data" && t.status === "no_data") return ["mute", "已发现相机，等待数据…", `${t.topic}：话题已出现，尚未收到有效消息`, ""];
-    if (t.status === "no_data" || t.status === "stale") return ["warn", "话题存在但没有数据", `${t.topic}：${t.status === "stale" ? "数据已中断" + (t.age_s != null ? ` ${fnum(t.age_s, 1)} s` : "") : "从未收到消息"}${role === "depth" ? "（相机可能未启用深度流）" : ""}`, t.note || ""];
-    return ["mute", "等待第一帧…", t.topic];
+    if (!t) return ["warn", "话题未发现", `${role} 话题不在当前 ROS 图中`];
+    if (t.status === "invalid") return ["warn", "图像数据无效", `${t.topic}：${t.invalid || 0} 条消息为空/解码失败（${t.note || "不计为数据"}）`];
+    if (t.status === "no_data" && cam.status === "waiting_for_data") return ["mute", cam.stage === "recovering" || cam.stage === "first_data" ? "恢复中" : "已发现话题，等待数据", `${t.topic}：话题已出现，尚未收到有效消息`];
+    if (t.status === "no_data" || t.status === "stale") {
+      const tip = `${t.topic}：${t.status === "stale" ? "数据已中断" + (t.age_s != null ? ` ${fnum(t.age_s, 1)} s` : "") : "从未收到消息"}${role === "depth" ? "（相机可能未启用深度流）" : ""}` + (t.note ? "\n" + t.note : "");
+      return ["warn", role === "depth" && t.status === "no_data" ? "Depth 暂无数据" : "图像流中断", tip];
+    }
+    return ["mute", "等待第一帧", t.topic];
   }
   function frameLoop(role) {
     const v = imgs.get(role); let fails = 0;
@@ -374,7 +447,8 @@
           let i = {}; try { i = JSON.parse(infoH || "{}"); } catch (e) { i = {}; }
           v.cap.className = isFinite(age) && age > 1.5 ? "cap stale" : "cap";
           setAspect(role, i.width, i.height);
-          v.cap.textContent = `${i.width || "?"}×${i.height || "?"} · ${isFinite(age) ? age.toFixed(2) : "–"} s` + (role === "depth" && i.range_raw_counts ? ` · ${i.range_raw_counts[0]}…${i.range_raw_counts[1]}` : "");
+          v.cap.textContent = `${i.width || "?"}×${i.height || "?"} · ${isFinite(age) ? Math.round(age * 1000) : "–"} ms`;
+          v.cap.title = role === "depth" && i.range_raw_counts ? `本帧原始计数范围 ${i.range_raw_counts[0]}…${i.range_raw_counts[1]}（相对值，单位未验证）` : "";
           if (onceMsg.get("img_" + role)) { ulog("INFO", `${role} 图像请求已恢复`); onceMsg.delete("img_" + role); }
           fails = 0; wait = Math.max(30, 1000 / previewHz - (performance.now() - t0));
         }
@@ -461,7 +535,7 @@
     }) : [h("tr", null, h("td", { colspan: 8, class: "aux" }, "暂无会话")) ]));
     };
     fill();
-    openModal(`历史会话（${SESS.length}）`, h("table", null, h("thead", null, h("tr", null, ["采集时间", "会话名称", "录制时长", "数据大小", "录制状态", "质量", "交付", "操作"].map((t, i) => h("th", { class: i === 2 || i === 3 ? "r" : "" }, t)))), tb));
+    openModal(`历史录制（${SESS.length}）`, h("table", null, h("thead", null, h("tr", null, ["采集时间", "会话名称", "录制时长", "数据大小", "录制状态", "质量", "交付", "操作"].map((t, i) => h("th", { class: i === 2 || i === 3 ? "r" : "" }, t)))), tb));
   }
   async function openDir(id) {
     try {
@@ -478,7 +552,7 @@
   async function openSession(id) {
     const body = h("div", null, "载入中…");
     const bar = h("div", { class: "tools" });
-    const box = openModal("会话详情 · " + id, h("div", null, bar, body));
+    const box = openModal("录制详情 · " + id, h("div", null, bar, body));
     const load = async () => {
       try {
         const r = await api("/api/console/session/" + encodeURIComponent(id), { timeout: 8000 });

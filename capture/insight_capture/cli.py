@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--allow-remote", action="store_true", help="allow a non-loopback bind (exposes recording control!)")
     s.add_argument("--history-root", action="append", help="extra READ-ONLY sessions root shown in the history (repeatable)")
     s.add_argument("--mock", action="store_true", help="no ROS: synthetic frames/statistics (UI development and tests)")
-    s.add_argument("--mock-scenario", default="ok", choices=["ok", "disconnected"])
+    s.add_argument("--mock-scenario", default="ok", choices=["ok", "disconnected", "waiting"])
 
     s = sub.add_parser("deliver", help="(re)generate quality_report.json + SHA256SUMS for a finished session, or --verify it")
     s.add_argument("session", nargs="?")

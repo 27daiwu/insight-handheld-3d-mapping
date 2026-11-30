@@ -140,7 +140,7 @@ class ConsoleHandler(MonitorHandler):
                 return self._json({"error": "bad role"}, 404)
             if not self.node.preview_enabled:
                 return self._send(200, preview.placeholder("preview paused"), "image/jpeg", {"X-Preview": "paused"})
-            if getattr(self.node, "scenario", "ok") == "disconnected":
+            if getattr(self.node, "scenario", "ok") in ("disconnected", "waiting"):
                 return self._send(200, preview.placeholder("no frame yet"), "image/jpeg", {"X-Preview": "none"})
             jpg, info = self.node.render(role)
             return self._send(200, jpg, "image/jpeg", {"X-Frame-Seq": str(int(time.time() * 10)), "X-Frame-Age-S": "0.05", "X-Preview-Info": json.dumps(info)})

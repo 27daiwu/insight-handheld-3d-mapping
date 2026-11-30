@@ -16,7 +16,7 @@
   <span class="grow"></span>
   <span id="pillBackend" class="pill" title="Web 后端 (/api/console/state)"><i class="dot"></i>后端 <b>连接中</b></span>
   <span id="pillCamera" class="pill" title="相机连接（由话题数据判定）"><i class="dot"></i>相机 <b>–</b></span>
-  <span id="pillRos" class="pill" title="ROS 话题发现"><i class="dot"></i>ROS 话题 <b>–</b></span>
+  <span id="pillRos" class="pill" title="核心数据：8 个核心话题中已收到有效数据的数量"><i class="dot"></i>核心数据 <b>–</b></span>
   <span id="clock" class="num clock">--:--:--</span>
 </header>
 <div id="banner" class="banner" role="alert" hidden></div>
@@ -27,6 +27,7 @@
       <h2>实时图像</h2>
       <span id="imgNote" class="aux ell">仅用于显示；暂停预览只停止图像拉取，统计与录制不受影响</span>
       <span class="grow"></span>
+      <button id="bFit" type="button" class="btn" title="画面显示方式：完整（看全画面，可能有黑边） / 铺满（填满卡片，边缘可能被裁切）。双击某一路画面可单独切换。">画面：完整</button>
       <button id="bDepth" type="button" class="btn" title="切换深度图显示模式">Depth: gray</button>
       <button id="bPause" type="button" class="btn">暂停预览</button>
     </div>
@@ -35,7 +36,7 @@
 
   <aside id="right" aria-label="设备与录制控制">
     <section class="mod" id="mDev">
-      <h2>设备状态</h2>
+      <div class="modhead"><h2>设备状态</h2><span class="grow"></span><button id="bDevDetail" type="button" class="btn sm" title="逐话题状态、恢复阶段耗时与诊断信息">查看详情</button></div>
       <dl id="devList" class="kv"></dl>
     </section>
 
@@ -49,7 +50,7 @@
           <button id="bStart" type="button" class="btn primary">开始录制</button>
           <button id="bStop" type="button" class="btn danger">停止录制</button>
         </div>
-        <div class="aux">开始录制时自动执行预检；预检结果见下方日志。</div>
+        <div class="aux" title="开始录制时自动执行预检，预检结果见下方日志">开始录制时自动执行预检；预检结果见下方日志。</div>
       </form>
       <div id="liveBox" class="live" hidden>
         <div class="bar"><i id="liveBar"></i></div>
@@ -60,10 +61,10 @@
     <section class="mod" id="mQual">
       <h2>数据质量检测</h2>
       <div class="swrow">
-        <span>自动质量检测</span>
+        <span title="ON：录制结束后额外做一次质量诊断，结果写入日志。OFF：跳过；基础质量报告与 SHA256 仍自动生成。">自动质量检测</span>
         <button id="swQuality" type="button" class="switch" role="switch" aria-checked="true" title="额外的质量诊断（inspect，独立输出目录，不修改会话目录）；基础质量报告与 SHA256 不受影响"><i></i><b>ON</b></button>
       </div>
-      <div class="aux">ON：录制结束后额外运行一次质量诊断，结果写入日志。OFF：跳过这次额外诊断；交付所需的基础质量报告和 SHA256 校验仍自动生成。</div>
+      <div class="aux desc">ON：录制结束后额外做一次质量诊断，结果写入日志。OFF：跳过；基础质量报告与 SHA256 仍自动生成。</div>
       <div id="sessBox" class="sess"></div>
     </section>
   </aside>
@@ -76,6 +77,7 @@
       <select id="logFilter" aria-label="日志级别过滤">
         <option value="ALL">全部</option><option value="WARN">WARN 及以上</option><option value="ERROR">仅 ERROR</option>
       </select>
+      <label class="chk" title="默认只显示关键事件；勾选后显示恢复阶段耗时、话题级诊断、录制进度等"><input id="logDetail" type="checkbox">展开详情</label>
       <label class="chk"><input id="logAuto" type="checkbox" checked>自动滚动</label>
       <button id="bLogFull" type="button" class="btn">完整日志</button>
       <button id="bLogClear" type="button" class="btn" title="只清空本页显示，不删除磁盘上的任何日志">清空显示</button>

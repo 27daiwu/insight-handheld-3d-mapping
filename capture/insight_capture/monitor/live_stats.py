@@ -124,6 +124,14 @@ class LatestSlot:
             self._item = (seq, data, wall, True, stamp)
             return seq, data, wall, stamp
 
+    def fresh(self, max_age_s: float | None = None) -> bool:
+        """True when a frame younger than max_age exists (does not consume it)."""
+        with self._lock:
+            if self._item is None:
+                return False
+            age = (time.monotonic_ns() - self._put_mono) / NS
+            return age < (max_age_s if max_age_s is not None else (self.max_age_s if self.max_age_s is not None else 1e9))
+
     def clear(self):
         with self._lock:
             self._item = None

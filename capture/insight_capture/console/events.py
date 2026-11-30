@@ -19,6 +19,24 @@ from .sessions import CONSOLE_DIR, focus_session, summarize
 MAX_BYTES = 5_000_000
 
 
+_KEY_INFO = ("相机已连接", "相机已重新连接", "等待相机连接", "Recorder 已启动", "录制已结束", "会话完成", "数据交付完成", "控制台启动", "控制台退出", "录制请求已受理",
+             "预检通过", "预检未通过", "录制未启动")
+
+
+def is_detail(level: str, src: str, msg: str) -> bool:
+    """Log lines the window hides by default ("展开详情" shows them): recovery stage lines, per-topic / per-role diagnostics, periodic progress, job plumbing.
+    ERRORs are never detail. Key events (console start/exit, camera connect / loss / recovered, recording start / end, delivery done, quality WARN) stay visible."""
+    if level == "ERROR":
+        return False
+    if msg.startswith(("恢复阶段", "恢复完成汇总", "话题无数据/超时", "磁盘空间已恢复")):
+        return True
+    if level == "WARN":
+        return src == "preflight" and not msg.startswith("预检")
+    if src == "console" or msg.startswith(_KEY_INFO):
+        return False
+    return True
+
+
 class EventLog:
     def __init__(self, root: Path):
         self.dir = Path(root) / CONSOLE_DIR
@@ -49,6 +67,8 @@ class EventLog:
             ev = {"seq": self.seq, "t": utc_now(), "level": level if level in ("INFO", "WARN", "ERROR") else "INFO", "src": src, "msg": str(msg)[:2000]}
             if session:
                 ev["session"] = session
+            if is_detail(ev["level"], src, ev["msg"]):
+                ev["detail"] = True
             try:
                 if self.path.exists() and self.path.stat().st_size > MAX_BYTES:
                     os.replace(self.path, self.dir / "events.1.jsonl")
@@ -156,8 +176,8 @@ class Watcher(threading.Thread):
         now = time.monotonic()
         if first:
             txt = {"connected": f"相机已连接（{n_ok}/{n_all} 个话题已收到有效数据）",
-                   "degraded": f"相机已连接，但部分话题异常（{n_ok}/{n_all} 个话题有有效数据）：" + "、".join(bad),
-                   "waiting_for_data": "已发现相机，等待数据（尚未收到有效消息）"}.get(status, "等待相机连接（尚未发现相机话题）")
+                   "degraded": f"相机部分话题异常（{n_ok}/{n_all} 个话题有有效数据）：" + "、".join(bad),
+                   "waiting_for_data": cam.get("stage_text") or "已发现相机话题，等待数据"}.get(status, "等待相机连接（尚未发现相机话题）")
             log.add("INFO", "device", txt + f"；ROS_DOMAIN_ID={dev['ros']['domain_id']}；磁盘剩余 {dev['disk'].get('free_gb', '?')} GB")
             prev["cam"] = status
             self.cam_ever_connected = status in ("connected", "degraded")
@@ -166,7 +186,7 @@ class Watcher(threading.Thread):
         else:
             c, k = self.cam_candidate
             self.cam_candidate = (status, k + 1 if c == status else 1)
-            if self.cam_candidate[1] >= 2 and status != prev.get("cam"):            # 2 ticks stable: no spam while the link flaps
+            if self.cam_candidate[1] >= 2 and status != prev.get("cam"):            # 2 ticks stable: no spam while the link flaps (the header state itself is not debounced)
                 old = prev.get("cam")
                 if status == "disconnected":
                     if old in ("connected", "degraded", "waiting_for_data") and (self.cam_ever_connected or old != "waiting_for_data"):
@@ -175,7 +195,7 @@ class Watcher(threading.Thread):
                     else:
                         log.add("INFO", "device", "等待相机连接（尚未发现相机话题）")
                 elif status == "waiting_for_data":
-                    log.add("INFO", "device", "已发现相机，等待数据（话题已出现，尚未收到有效消息）")
+                    log.add("INFO", "device", cam.get("stage_text") or "已发现相机话题，等待数据")
                     prev["wait_since"] = now
                 elif status == "connected" and old in ("disconnected", "waiting_for_data", None) and old != "degraded":
                     back = old == "disconnected" and self.cam_ever_connected
@@ -190,12 +210,17 @@ class Watcher(threading.Thread):
                 if status != "waiting_for_data":
                     prev["wait_since"] = None
                     prev["wait_warned"] = False
-            if status == "waiting_for_data" and prev.get("wait_since") and now - prev["wait_since"] > 15 and not prev.get("wait_warned"):
+            stg = cam.get("stage")
+            prev["stage"] = stg
+            limit = 45 if stg in ("net", "dds") else 15
+            if status == "waiting_for_data" and stg in ("net", "dds", "discovered") and prev.get("wait_since") and now - prev["wait_since"] > limit and not prev.get("wait_warned"):
                 prev["wait_warned"] = True
-                log.add("WARN", "device", "已发现相机话题，但超过 15 s 仍未收到有效数据：请检查相机是否正常出流 / 网络 / QoS")
+                log.add("WARN", "device", ("网络已恢复，但超过 45 s 仍未发现相机话题：相机可能仍在启动，或 DDS 发现受阻（检查相机电源 / ROS_DOMAIN_ID）" if stg in ("net", "dds") else
+                                           "已发现相机话题，但超过 15 s 仍未收到有效数据：请检查相机是否正常出流 / 网络 / QoS"))
             if status == "degraded" and bad != prev.get("bad_topics"):
                 log.add("WARN", "device", "话题无数据/超时: " + "、".join(bad))
             prev["bad_topics"] = bad
+        self.recovery_tick(dev, status, first)
         dl = dev["disk"].get("level")
         if dl != prev.get("disk") and dl in ("warn", "low"):
             log.add("ERROR" if dl == "low" else "WARN", "device", f"磁盘剩余 {dev['disk']['free_gb']} GB（{'低于安全下限' if dl == 'low' else '偏低'}）")
@@ -206,6 +231,34 @@ class Watcher(threading.Thread):
         if errs and errs[-1] != prev.get("mon_err"):
             log.add("WARN", "device", "ROS 监控异常: " + errs[-1])
             prev["mon_err"] = errs[-1]
+
+    STAGE_ZH = {"net_up": "已发现网络接口", "participant_ready": "DDS 已重建", "camera_reachable": "相机网络可达", "ros_discovery": "已发现相机话题",
+                "first_valid": "已收到首个有效消息", "core_recovered": "核心话题恢复", "preview_recovered": "四路预览恢复"}
+
+    def recovery_tick(self, dev: dict, status: str, first: bool):
+        """One INFO line per recovery stage (network -> ROS discovery -> first valid message -> core topics -> preview -> console state), with the
+        time since the first stage; the last line is the summary. Episodes come from the monitor node (monotonic clock), never from the browser."""
+        rec = dev.get("recovery") or {}
+        eps = ([rec["current"]] if rec.get("current") else []) + list(reversed(rec.get("history") or []))
+        done = self.prev.setdefault("rec_logged", set())
+        for ep in reversed(eps):
+            for st in ep["stages"]:
+                k = (ep["id"], st["stage"])
+                if k in done:
+                    continue
+                done.add(k)
+                if first:
+                    continue                                       # history of a previous console run is not news
+                self.log.add("INFO", "device", f"恢复阶段：{self.STAGE_ZH.get(st['stage'], st['stage'])}（+{st['t_s']:.1f} s，距上一阶段 {st['dt_s']:.1f} s）"
+                             + (f"：{st['detail']}" if st["detail"] else ""))
+            names = {x["stage"] for x in ep["stages"]}
+            if "preview_recovered" in names and status == "connected" and (ep["id"], "ui") not in done:
+                done.add((ep["id"], "ui"))
+                if not first:
+                    self.log.add("INFO", "device", f"恢复完成汇总：总耗时 {ep['total_s']:.1f} s，各阶段耗时（"
+                                 + "；".join(f"{self.STAGE_ZH.get(x['stage'], x['stage'])} +{x['dt_s']:.1f}s" for x in ep["stages"]) + "）")
+        if len(done) > 200:
+            done.clear()
 
     # ---------------------------------------------------------------------------------------------
     def _session_for_job(self, j: dict):
@@ -364,7 +417,7 @@ class Watcher(threading.Thread):
         elif st == "FAILED":
             rs = s["failure_reasons"]
             core = [r for r in rs if not r.startswith("无数据话题") and "metadata.yaml" not in r][:2] or rs[:2]
-            log.add("ERROR", "session", "录制失败：" + "；".join(core) + "。原始 DB3 与日志已保留，可在「会话详情」查看日志 / 人工恢复", sid)
+            log.add("ERROR", "session", "录制失败：" + "；".join(core) + "。原始 DB3 与日志已保留，可在「录制详情」查看日志 / 人工恢复", sid)
 
     def delivery_msg(self, s):
         sid, ds = s["id"], s["delivery"]
@@ -373,7 +426,7 @@ class Watcher(threading.Thread):
         elif ds == "complete":
             self.log.add("INFO", "delivery", "数据交付完成（基础质量报告、SHA256 清单已生成并校验）", sid)
         elif ds in ("failed", "missing"):
-            self.log.add("ERROR", "delivery", "数据交付失败：可在「会话详情」中重试交付", sid)
+            self.log.add("ERROR", "delivery", "数据交付失败：可在「录制详情」中重试交付", sid)
 
     def quality_msg(self, s):
         q = read_json(Path(s["path"]) / "quality_report.json", {}) or {}

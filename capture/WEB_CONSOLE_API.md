@@ -155,7 +155,14 @@ Existing endpoints reused unchanged: `GET /api/frame/{rgb|stereo_left|stereo_rig
 | `state.device.camera.discovery` | `{found, prefix, core_ok, core_total, core_state, missing[], note}`：**ROS 话题发现**独立于相机连接状态与 Web 后端状态。UI 三态：后端（浏览器能否访问 /api/console/state）/ 相机（话题数据）/ ROS 话题发现。后端失联时相机与 ROS 显示「未知」，不会被误报为相机断连。 |
 | `/api/frame/<role>` | 占位 JPEG 且 `X-Preview: none` 表示「后端正常但没有帧」（UI 会据 state 说明原因：未发现话题 / 话题无数据 / 等待首帧）；HTTP 非 200 或网络错误才是「图像获取失败」。 |
 
-主界面不再有历史会话 / 交付 / 质量报告大面板：这些信息进入日志窗口；「历史会话」和「会话详情」以弹窗提供（含重试交付、校验 SHA256、质量检测、查看日志、打开目录、人工恢复——人工恢复需手输 `REPAIR <session>` 确认短语）。底层 REST 能力一个都没有删。
+主界面不再有历史录制 / 交付 / 质量报告大面板：这些信息进入日志窗口；「历史录制」和「录制详情」以弹窗提供（含重试交付、校验 SHA256、质量检测、查看日志、打开目录、人工恢复——人工恢复需手输 `REPAIR <session>` 确认短语）。底层 REST 能力一个都没有删。
 
 ## 新增 stop_reason / 会话字段（recorder 加固，见 reports/6_sigabrt_investigation.md）
 `recorder_crash_sqlite`（SIGABRT + SqliteException）、`recorder_abort`、`recorder_segv`、`recorder_exited_rc<N>`；`session.json` 增加 `phase`(starting→running)、`failure{kind,rc,summary,elapsed_s,early,core_pattern,rosbag2,rmw,ros_domain_id}`、`recorder_stderr_tail[]`；`manifest.json.recorder_failure`。启动 3 s 内 Recorder 死亡时 `insight-capture record` 以 **rc 2** 返回并打印原因与日志尾部（不再「先报成功」）。
+
+
+## 相机恢复时间线（V1.1）
+`device.recovery = {open, current, history[≤5]}`；每个 episode：`{id, generation, stages:[{stage, t_s, dt_s, detail}], total_s}`，阶段依次为
+`net_up`（网络接口恢复）→ `participant_ready`（DDS 参与者重建）→ `ros_discovery` → `first_valid` → `core_recovered` → `preview_recovered`，时间全部来自 monotonic 时钟。
+`device.net = {interfaces, participant_interfaces, net_restarts}`：在 DDS 参与者创建**之后**才出现（或换了 ifindex/IP）的网卡，Fast DDS 看不到，监控进程会在 ≤0.25 s 内检测到并重建参与者
+（相机正在出数据时不重建；容器/VPN 类接口忽略；冷却 3 s）。日志窗口逐阶段输出「相机恢复进度：…（+x s）」及「相机恢复完成」汇总。预览帧超过 2 s 不再提供（不会用旧画面冒充实时）。

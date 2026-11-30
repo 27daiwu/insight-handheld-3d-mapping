@@ -111,8 +111,15 @@ class ConsoleService:
         disc = snap.get("discovery") or {}
         core = [r for r, v in (self.profile.get("roles") or {}).items() if v.get("required")]
         camsnap = snap.get("camera") or {}
-        ev = camstate.evaluate(topics, disc, camsnap.get("state"), core, camsnap.get("since_s"))
-        cam = {"status": ev["status"], "connected": ev["connected"], "detail": ev["detail"], "phase": ev["phase"],
+        cur_rec = ((snap.get("recovery") or {}).get("current")) or {}
+        ev = camstate.evaluate(topics, disc, camsnap.get("state"), core, camsnap.get("since_s"),
+                               rec_stages=[x["stage"] for x in cur_rec.get("stages", [])], rec_age_s=cur_rec.get("age_s"), preview=snap.get("preview"))
+        if ev["phase"] in ("waiting", "starting"):                      # still starting up: "no data yet" is expected, not a fault (no red rows)
+            for t in topics:
+                if t["status"] == "no_data" and t["level"] == "fail":
+                    t["level"] = "warn"
+        cam = {"status": ev["status"], "connected": ev["connected"], "detail": ev["detail"], "phase": ev["phase"], "stage": ev["stage"], "stage_text": ev["stage_text"],
+               "core_ok": ev["core_ok"], "core_total": ev["core_total"],
                "problems": [{"role": r, "why": w} for r, w in ev["problems"]]}
         by_role = {t["role"]: t for t in topics}
         core_ok = sum(1 for r in core if by_role.get(r) and by_role[r]["status"] in camstate.OK_STATUS)
@@ -134,7 +141,8 @@ class ConsoleService:
         return {"camera": cam, "ros": {"domain_id": os.environ.get("ROS_DOMAIN_ID", "0"), "localhost_only": os.environ.get("ROS_LOCALHOST_ONLY", "unset"),
                                        "rmw": os.environ.get("RMW_IMPLEMENTATION") or "rmw_fastrtps_cpp (default)", "monitor_ok": not any("ROS unavailable" in e for e in errs),
                                        "monitor_errors": errs[-3:]},
-                "firmware": fw, "firmware_source": src, "disk": disk, "topics": topics}
+                "firmware": fw, "firmware_source": src, "disk": disk, "topics": topics,
+                "recovery": snap.get("recovery"), "net": (snap.get("graph") or {}).get("net")}
 
     # -- recording block -----------------------------------------------------------------------
     def recording(self, sess: dict | None) -> dict | None:

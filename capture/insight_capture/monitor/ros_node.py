@@ -19,6 +19,11 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
+import fcntl
+import os
+import socket
+import struct
 import threading
 import time
 from dataclasses import dataclass, field
@@ -34,13 +39,63 @@ POLL_S = 1.0               # graph reconcile period while everything expected is
 FAST_POLL_S = 0.5          # ... while the camera is absent / incomplete / still connecting (cheap: a scan costs ~1-5 ms)
 GONE_AFTER_S = 2.0         # a topic without any publisher for this long is dropped (subscription, stats, slot, role)
 SILENT_S = 2.5             # no message on any camera topic for this long => camera.state 'silent' (power pulled, DDS lease not yet expired)
-NO_DATA_REBUILD_S = 6.0    # publisher present but nothing received for this long => re-create that subscription with the safest QoS
+NO_DATA_REBUILD_S = 3.0    # publisher present but nothing received for this long => re-create that subscription with the safest QoS
 BLIND_AFTER_S = 6.0        # ros2 daemon sees the camera, our participant does not, for this long => re-create the participant
 RESTART_COOLDOWN_S = 30.0
 REBUILD_GUARD_S = 3.0      # new writers appearing on the other topics of the same camera right after a rebuild are the same re-plug
 LATCHED_ROLES = {"tf_static"}
 STATIC_ROLES = {"tf_static", "rgb_info", "stereo_left_info", "stereo_right_info", "depth_info"}   # one valid message is enough; never prove liveness
-SLOT_MAX_AGE_S = 5.0       # preview frame older than this is not served (never show a frozen picture of an unplugged camera)
+SLOT_MAX_AGE_S = 2.0       # preview frame older than this is not served (never show a frozen / cached picture of an unplugged camera)
+NET_LIVE_AGE_S = 0.5              # a dynamic topic with a message this young proves the camera is reachable over the interfaces the participant already has
+NET_RESTART_COOLDOWN_S = 3.0      # a NIC that appeared after our DDS participant was created needs a NEW participant (Fast DDS binds interfaces at creation)
+NET_IGNORE = ("lo", "docker", "br-", "virbr", "veth", "cni", "flannel", "lxc", "tun", "tap", "wg")   # container / VPN churn must never restart the participant
+
+
+@contextlib.contextmanager
+def _peer_profile():
+    """OPT-IN (INSIGHT_CAMERA_PEER=<camera ip>, e.g. 169.254.10.1): create THIS participant with the camera as a Fast DDS initial unicast peer, so
+    discovery does not wait for multicast announcements (the console's own participant only; the env var is restored right after creation, recorder /
+    job subprocesses never see it). Ignored when FASTRTPS_DEFAULT_PROFILES_FILE is already set."""
+    ip = (os.environ.get("INSIGHT_CAMERA_PEER") or "").strip()
+    if not ip or os.environ.get("FASTRTPS_DEFAULT_PROFILES_FILE"):
+        yield
+        return
+    import tempfile
+    f = tempfile.NamedTemporaryFile("w", suffix=".xml", prefix="insight_peer_", delete=False)
+    f.write('<?xml version="1.0" encoding="UTF-8"?><profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">'
+            '<participant profile_name="insight_peer" is_default_profile="true"><rtps><builtin><initialPeersList><locator><udpv4>'
+            f'<address>{ip}</address></udpv4></locator></initialPeersList></builtin></rtps></participant></profiles>')
+    f.close()
+    os.environ["FASTRTPS_DEFAULT_PROFILES_FILE"] = f.name
+    try:
+        yield
+    finally:
+        os.environ.pop("FASTRTPS_DEFAULT_PROFILES_FILE", None)
+        try:
+            os.unlink(f.name)
+        except OSError:
+            pass
+
+
+def net_state() -> dict[str, tuple[int, str]]:
+    """{ifname: (ifindex, ipv4)} of every UP+RUNNING non-loopback interface that has an IPv4 address (pure ioctl, no subprocess, ~0.1 ms)."""
+    out: dict[str, tuple[int, str]] = {}
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for idx, name in socket.if_nameindex():
+            if name == "lo" or name.startswith(NET_IGNORE):
+                continue
+            try:
+                ifr = struct.pack("256s", name.encode()[:15])
+                flags = struct.unpack("H", fcntl.ioctl(s, 0x8913, ifr)[16:18])[0]        # SIOCGIFFLAGS
+                ip = socket.inet_ntoa(fcntl.ioctl(s, 0x8915, ifr)[20:24])               # SIOCGIFADDR
+            except OSError:
+                continue
+            if flags & 0x1 and flags & 0x40:                                            # IFF_UP and IFF_RUNNING
+                out[name] = (idx, ip)
+    finally:
+        s.close()
+    return out
 
 
 @dataclass(frozen=True)
@@ -125,6 +180,13 @@ class MonitorNode:
         self._blind_since: float | None = None
         self._daemon_seen = None
         self._daemon_checked = 0.0
+        # NIC / recovery tracking (USB-NCM adapters appear AFTER the participant exists; Fast DDS only binds the interfaces present at creation)
+        self._net_known: dict[str, tuple[int, str]] = {}      # interfaces the CURRENT participant was created with
+        self._net_cur: dict[str, tuple[int, str]] = {}
+        self._net_restarts = 0
+        self._last_net_restart = -1e9
+        self._rec: dict | None = None                         # open recovery episode {t0, stages:{name:{t,detail}}}
+        self._rec_hist: collections.deque = collections.deque(maxlen=5)
         self._paused = threading.Event()
         self._parked = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -136,10 +198,13 @@ class MonitorNode:
         import rclpy.context
         from rclpy.executors import SingleThreadedExecutor
         self.ctx = rclpy.context.Context()
-        rclpy.init(context=self.ctx)
-        self.node = rclpy.create_node("insight_monitor", context=self.ctx, enable_rosout=False, start_parameter_services=False)
+        with _peer_profile():
+            rclpy.init(context=self.ctx)
+            self.node = rclpy.create_node("insight_monitor", context=self.ctx, enable_rosout=False, start_parameter_services=False)
         self.ex = SingleThreadedExecutor(context=self.ctx)
         self.ex.add_node(self.node)
+        self._net_known = dict(net_state())
+        self._net_cur = dict(self._net_known)
 
     def start(self):
         self._make_ros()
@@ -191,13 +256,136 @@ class MonitorNode:
     def _discover_loop(self):
         while not self.stop:
             try:
+                self._net_tick()
+                self._probe_reachable()
                 self._discover_once()
             except Exception as e:
                 self._scan["scan_errors"] += 1
                 self._err(f"discover: {e!r}")
             end = time.monotonic() + (FAST_POLL_S if self._needs_fast_poll() else self.poll_s)
+            k = 0
             while not self.stop and time.monotonic() < end:
                 time.sleep(0.05)
+                k += 1
+                if k % 5 == 0:                                   # NIC changes are checked every 0.25 s (cheap ioctl), independent of the scan period
+                    try:
+                        if self._net_tick():
+                            break                                # participant re-created: scan at once
+                    except Exception as e:
+                        self._err(f"net: {e!r}")
+
+    # -- network interface watch ---------------------------------------------------------------
+    def _net_tick(self, cur: dict | None = None, now: float | None = None) -> bool:
+        """A NIC that appeared (or came back) after this participant was created is invisible to it (Fast DDS enumerates interfaces once):
+        the camera on that NIC is never discovered until the console is restarted. -> re-create the participant at once (it is the same
+        thing as restarting the console, without restarting it), but never while the camera is delivering fresh data. True if re-created."""
+        cur = net_state() if cur is None else cur
+        now = time.monotonic() if now is None else now
+        self._net_cur = cur
+        for n in [n for n, v in self._net_known.items() if cur.get(n) != v]:
+            if n not in cur:
+                self._hp(f"network interface {n} is down / gone")
+            self._net_known.pop(n)                                # when it returns it is new to the participant
+        new = {n: v for n, v in cur.items() if n not in self._net_known}
+        if not new:
+            return False
+        desc = ", ".join(f"{n} {v[1]}" for n, v in sorted(new.items()))
+        if self._rec is not None and "first_valid" not in self._rec["stages"]:
+            self._rec = None                                      # an episode that never got data is superseded by this NIC event
+        self._rec_mark("net_up", now, f"新网络接口 {desc}")
+        if self.stop or self.node is None:
+            return False
+        if self._fresh_topics(max_age_s=NET_LIVE_AGE_S) > 0:
+            self._net_known.update(new)                           # data is arriving RIGHT NOW (the camera is not on the lost NIC): an unrelated NIC, leave the participant alone
+            self._rec = None
+            self._hp(f"new network interface {desc} ignored (camera delivering data)")
+            return False
+        if now - self._last_net_restart < NET_RESTART_COOLDOWN_S:
+            return False
+        self._hp(f"network interface {desc} appeared after the DDS participant was created: re-creating the participant")
+        self._last_net_restart = now
+        t = time.monotonic()
+        self._restart_ros()
+        self._net_restarts += 1
+        self._rec_mark("participant_ready", time.monotonic(), f"DDS 参与者已重建（{(time.monotonic() - t) * 1e3:.0f} ms）")
+        return True
+
+    def _probe_reachable(self):
+        """While a recovery episode waits for ROS topics: is the camera itself reachable (TCP connect to its web port, read-only, 0.8 s timeout)?
+        Separates 'camera still booting / link not usable' from 'link fine, DDS discovery slow'. Off when INSIGHT_CAMERA_API=off."""
+        import os
+        from urllib.parse import urlparse
+        rec = self._rec
+        if rec is None or "camera_reachable" in rec["stages"] or "ros_discovery" in rec["stages"] or os.environ.get("INSIGHT_CAMERA_API") == "off":
+            return
+        if getattr(self, "_probe_busy", False) or time.monotonic() - getattr(self, "_probe_last", 0.0) < 2.0:
+            return
+        self._probe_busy, self._probe_last = True, time.monotonic()
+
+        def run():
+            try:
+                from ..camera_api import DEFAULT_BASE
+                u = urlparse(os.environ.get("INSIGHT_CAMERA_API") or DEFAULT_BASE)
+                host, port = u.hostname, u.port or 80
+                with socket.create_connection((host, port), 0.8):
+                    pass
+                self._rec_mark("camera_reachable", time.monotonic(), f"相机 {host}:{port} 网络可达，等待其 ROS 话题发布")
+            except OSError:
+                pass
+            finally:
+                self._probe_busy = False
+        threading.Thread(target=run, daemon=True, name="cam-probe").start()
+
+    # -- recovery timeline (network -> discovery -> first frame -> core topics -> preview) ----------------
+    def _rec_mark(self, stage: str, now: float | None = None, detail: str = ""):
+        now = time.monotonic() if now is None else now
+        if self._rec is None:
+            if stage not in ("net_up", "ros_discovery"):
+                return                                            # episodes start with a NIC event or the camera being (re)discovered
+            self._rec = {"t0": now, "stages": {}, "generation": self.generation}
+        st = self._rec["stages"]
+        if stage in st:
+            return
+        st[stage] = {"t": now, "detail": detail}
+        self._hp(f"recovery {stage} +{now - self._rec['t0']:.2f}s {detail}")
+        if stage == "preview_recovered":
+            self._rec_hist.append(self._rec_public(self._rec))
+            self._rec = None
+
+    @staticmethod
+    def _rec_public(rec: dict, now: float | None = None) -> dict:
+        t0, prev, out = rec["t0"], rec["t0"], []
+        for name, v in sorted(rec["stages"].items(), key=lambda kv: kv[1]["t"]):
+            out.append({"stage": name, "t_s": round(v["t"] - t0, 2), "dt_s": round(v["t"] - prev, 2), "detail": v["detail"]})
+            prev = v["t"]
+        pub = {"id": int(t0 * 1000), "generation": rec.get("generation"), "stages": out, "total_s": out[-1]["t_s"] if out else 0.0}
+        if now is not None:
+            pub["age_s"] = round(now - t0, 2)
+        return pub
+
+    def _core_roles(self) -> set:
+        return {r for r, v in (self.profile.get("roles") or {}).items() if v.get("required")}
+
+    def _rec_eval(self, now: float):
+        """core_recovered: every required role has a valid, fresh message (static topics: one valid message); preview_recovered: every published
+        preview role holds a frame younger than SLOT_MAX_AGE_S. Evaluated at read time on the monotonic clock - no stored state can fake it."""
+        rec = self._rec
+        if rec is None or "first_valid" not in rec["stages"]:
+            return
+        now_ns = time.monotonic_ns()
+        with self._state:
+            lives = list(self.live.values())
+            slots = dict(self.slots)
+        by = {t.role: t for t in lives}
+        if "core_recovered" not in rec["stages"]:
+            core = self._core_roles()
+            ok = bool(core) and all(r in by and by[r].last_mono_ns is not None and (by[r].static or (now_ns - by[r].last_mono_ns) / 1e9 < 1.5) for r in core)
+            if ok:
+                self._rec_mark("core_recovered", now, f"{len(core)} 个核心话题均有新鲜有效数据")
+        if "core_recovered" in rec["stages"] and "preview_recovered" not in rec["stages"]:
+            want = [r for r in PREVIEW_ROLES if r in self.roles]
+            if want and all(r in slots and slots[r].fresh() for r in want) and not self.light:
+                self._rec_mark("preview_recovered", now, "、".join(want) + " 预览帧已更新")
 
     def _needs_fast_poll(self) -> bool:
         return self._cam_state != "live" or self._missing()
@@ -293,6 +481,8 @@ class MonitorNode:
         with self._state:
             if sel:
                 self._absent_since = None
+                if self._rec is not None:
+                    self._rec_mark("ros_discovery", now, "ROS 已发现相机话题")      # also when the topics never left the graph (ghost writers) but this participant is new
                 if self._camera_gone:
                     self._camera_gone = False
                     self.generation += 1
@@ -339,8 +529,8 @@ class MonitorNode:
                     continue                      # CameraInfo that has delivered once need not keep publishing: silence is not a QoS problem
                 if lv.count != meta["count"]:
                     meta["count"], meta["progress"] = lv.count, now
-                elif now - meta["progress"] > NO_DATA_REBUILD_S and self._pubcount.get(topic) and meta["qkey"] != ("best_effort", "volatile"):    # already safest: nothing to try
-                    self._hp(f"no data from {topic} for {NO_DATA_REBUILD_S:.0f} s with a publisher present: re-subscribing (BEST_EFFORT)")
+                elif lv.count == 0 and not lv.invalid and now - meta["progress"] > NO_DATA_REBUILD_S and self._pubcount.get(topic) and meta["qkey"] != ("best_effort", "volatile"):    # already safest: nothing to try
+                    self._hp(f"no data from {topic} for {NO_DATA_REBUILD_S:.1f} s with a publisher present: re-subscribing (BEST_EFFORT)")
                     self._incompat[topic] = meta["qkey"]
                     role, typ = sel[topic]
                     self._unsubscribe(topic, keep_live=False)
@@ -364,6 +554,7 @@ class MonitorNode:
 
     def _on_appear(self, now: float, why: str):
         self._cam_since = now
+        self._rec_mark("ros_discovery", now, "ROS 已发现相机话题")
         self._hp(f"{why} -> generation {self.generation}")
 
     # -- subscriptions ---------------------------------------------------------------------
@@ -399,6 +590,8 @@ class MonitorNode:
                     return
                 stamp = parse_header_stamp(data) if header else None
                 live.push(mono, stamp, len(data), wall)
+                if self._rec is not None and "first_valid" not in self._rec["stages"] and not live.static:
+                    self._rec_mark("first_valid", time.monotonic(), f"{role} 收到首个有效消息")
                 if slot is not None and self.preview_enabled:
                     last = self._last_preview_ns.get(role, 0)
                     if mono - last >= int(1e9 / self.preview_hz):          # preview down-sampling only; stats above saw every message
@@ -452,16 +645,21 @@ class MonitorNode:
         self.slots.clear(); self._last_preview_ns.clear(); self._incompat.clear()
 
     # -- camera state / watchdog -----------------------------------------------------------------
-    def _fresh_topics(self, now_m_ns: int | None = None) -> int:
+    def _fresh_topics(self, now_m_ns: int | None = None, max_age_s: float = SILENT_S) -> int:
         now_m_ns = now_m_ns or time.monotonic_ns()
         n = 0
         for t in list(self.live.values()):
             lm = t.last_mono_ns
-            if t.role not in STATIC_ROLES and lm is not None and (now_m_ns - lm) / 1e9 < SILENT_S:
+            if t.role not in STATIC_ROLES and lm is not None and (now_m_ns - lm) / 1e9 < max_age_s:
                 n += 1
         return n
 
     def _update_camera_state(self, now: float):
+        if self._rec is not None:
+            if now - self._rec["t0"] > 180:
+                self._rec = None                                    # never completed: do not keep a stale episode around
+            else:
+                self._rec_eval(now)
         if not self._subs:
             st = "absent"
         elif self._fresh_topics() > 0:
@@ -522,6 +720,7 @@ class MonitorNode:
             meta = {k: dict(v) for k, v in self._meta.items()}
             pubc = dict(self._pubcount)
             dropped = {r: s.dropped for r, s in self.slots.items()}
+            slots = dict(self.slots)
         topics = []
         for t in lives:
             s = t.snapshot(now_m, now_w)
@@ -546,7 +745,13 @@ class MonitorNode:
                  "blind_s": None if self._blind_since is None else round(now - self._blind_since, 1)}
         camera = {"state": self._cam_state, "since_s": round(now - self._cam_since, 1), "generation": self.generation,
                   "publishers": sum(pubc.get(t["topic"], 0) for t in topics), "fresh_topics": self._fresh_topics(now_m)}
+        rec = self._rec
+        recovery = {"open": rec is not None, "current": self._rec_public(rec, now) if rec else None, "history": list(self._rec_hist)}
+        graph["net"] = {"interfaces": {n: v[1] for n, v in self._net_cur.items()}, "participant_interfaces": {n: v[1] for n, v in self._net_known.items()},
+                        "net_restarts": self._net_restarts}
         return {"t_wall_ns": now_w, "discovery": self.discovery, "topics": topics, "generation": self.generation, "graph": graph, "camera": camera,
-                "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": dropped},
+                "recovery": recovery,
+                "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": dropped,
+                            "fresh": None if self.light else {r: sl.fresh() for r, sl in slots.items()}},
                 "errors": list(self._errors),
                 "hotplug_log": list(self._hp_log)}

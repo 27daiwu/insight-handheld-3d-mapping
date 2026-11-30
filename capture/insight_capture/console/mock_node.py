@@ -18,7 +18,7 @@ class MockNode:
     mock = True
 
     def __init__(self, scenario: str = "ok"):
-        self.scenario = scenario          # ok | disconnected | depth_slow(default behaviour: depth 13.1 Hz is always shown like the real camera)
+        self.scenario = scenario          # ok | disconnected | waiting | depth_slow(default behaviour: depth 13.1 Hz is always shown like the real camera)
         self.preview_enabled, self.depth_mode, self.preview_hz = True, "gray", 10.0
         self.slots, self.t0 = {}, time.time()
         self.roles = {r: {"topic": t, "type": "mock"} for r, t, _ in ROLES}
@@ -30,6 +30,10 @@ class MockNode:
                     "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": {}}}
         topics = []
         for role, topic, nom in ROLES:
+            if self.scenario == "waiting":                      # publishers discovered, no valid message yet (UI work: long topic paths in the preview cards)
+                topics.append({"topic": topic, "role": role, "type": "mock", "nominal_hz": nom, "count": 0, "bytes": 0, "window_s": 10, "window_n": 0, "last_wall_ns": None,
+                               "age_s": None, "status": "no_data", "static": role in ("tf_static", "rgb_info", "stereo_left_info", "stereo_right_info"), "invalid": 0})
+                continue
             hz = None if nom is None else (13.1 if role == "depth" else float(nom))
             status = "ok" if nom is None or hz >= 0.9 * nom else "slow"
             topics.append({"topic": topic, "role": role, "type": "mock", "nominal_hz": nom, "count": int(el * (hz or 1)) + 1, "bytes": 0, "window_s": 10, "window_n": 100,
@@ -39,6 +43,9 @@ class MockNode:
                 "topics": topics, "errors": [], "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": {}}}
 
     def render(self, role: str):
+        if self.scenario == "waiting":
+            from ..monitor.preview import PreviewError
+            raise PreviewError("no frame yet")
         w, h = (320, 360) if role in ("stereo_left", "stereo_right", "depth") else (360, 640)
         t = time.time() - self.t0
         yy, xx = np.mgrid[0:h, 0:w]
