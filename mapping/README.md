@@ -69,3 +69,17 @@ First reconstruction from a real capture dataset (capture-side manifest 0.3-draf
 .venv/bin/python -m insight_mapping.p13.route rtab:<name>:opt    # fuse an RTAB-Map trajectory + metrics
 ```
 Sensor mode `rgbd_left` = left IR + native depth (pixel-aligned); `rgb_scale` down-scales the 1088x1920 RGB fed to RTAB-Map. No absolute accuracy is claimed (no scale reference in the dataset).
+
+## P1.4 — reconstruction quality optimisation (`insight_mapping.p14`)
+One-click reconstruction of any capture session (SQLite3 or MCAP, read-only): see `docs/P14_QUALITY_REPORT.md`.
+```
+.venv/bin/python -m insight_mapping.p14.mapit <capture session dir> --out <out_dir> [--voxel 0.01] [--route fused|vio|p13] [--baseline]
+# -> map.pcd map.ply mesh.ply map.glb trajectory.tum trajectory.csv mapping_report.json viewer.html figures/
+```
+| Module | Role |
+|---|---|
+| `p14/bagraw.py`, `p14/ingest.py` | raw SQLite3/MCAP reader, SHA256, empty/decode-failure accounting, calibration/sync checks, extraction |
+| `p14/traj.py` | VIO rotation + IR/depth visual translation + verified loop closures, robust (VIO glitch detection), loop CV |
+| `p14/depthq.py`, `p14/tsdf.py`, `p14/geomq.py` | depth noise analysis / filters, weighted CUDA TSDF (adaptive truncation), non-saturating map metrics |
+| `p14/routes.py`, `p14/compare_maps.py`, `p14/evalq.py`, `p14/scale_report.py` | route and map comparisons (GT-free metrics) |
+| `p14/baseline.py` | frozen P1.3 algorithm on any session; `p14/viewer.py` offline WebGL viewer |
