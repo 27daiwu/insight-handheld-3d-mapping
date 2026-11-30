@@ -1,8 +1,0 @@
-cmake_minimum_required(VERSION 3.8)
-project(rawpub)
-set(CMAKE_CXX_STANDARD 17)
-find_package(rclcpp REQUIRED)
-add_executable(rawpub rawpub.cpp)
-target_link_libraries(rawpub rclcpp::rclcpp)
-add_executable(rawsub rawsub.cpp)
-target_link_libraries(rawsub rclcpp::rclcpp)
