@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..session import read_json, utc_now, write_json
+from . import zh
 from .sessions import CONSOLE_DIR, focus_session, summarize
 
 MAX_BYTES = 5_000_000
@@ -81,8 +82,12 @@ def fmt_dur(s) -> str:
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
+JOB_ZH = {"preflight": "预检", "record": "启动录制", "stop": "停止录制", "deliver": "数据交付", "verify": "SHA256 校验", "inspect": "质量诊断", "repair": "人工恢复", "open": "打开目录"}
+
+
 class Watcher(threading.Thread):
-    """1 Hz tick; compares the previous observation with the current one and logs transitions."""
+    """1 Hz tick; compares the previous observation with the current one and logs *transitions only* (one line per fault, one on recovery).
+    History is never replayed: a console restart does not re-announce old sessions."""
 
     def __init__(self, svc):
         super().__init__(daemon=True, name="console-watcher")
@@ -92,6 +97,11 @@ class Watcher(threading.Thread):
         self.seen_jobs: dict[str, str] = {}
         self.seen_sup_events: set = set()
         self.last_progress = 0.0
+        self.hb_bad_since = None
+        self.seen_known: set = set()          # known benign preflight hints: printed once per console process
+        self.seen_quality: set = set()
+        self.cam_candidate = (None, 0)        # (status, consecutive ticks) debounce
+        self.cam_ever_connected = False
         self.auto_dir = svc.root / CONSOLE_DIR / "auto"
         self.auto_dir.mkdir(parents=True, exist_ok=True)
 
@@ -101,40 +111,19 @@ class Watcher(threading.Thread):
             try:
                 self.tick(first)
             except Exception as e:                                # the watcher must never die
-                self.log.add("WARN", "console", f"watcher 异常: {e!r}")
+                self.log.add("WARN", "console", f"后台监视线程异常（已继续运行）: {e!r}")
             first = False
 
     # ---------------------------------------------------------------------------------------------
     def tick(self, first: bool):
         svc, log, prev = self.svc, self.log, self.prev
         now = time.monotonic()
-        # ---- camera / ROS
+        sess = focus_session(svc.roots)
+        recording_now = bool(sess and sess["state"] == "RECORDING")
         snap = svc.node.snapshot()
         dev = svc.device(snap, None)
-        cam = dev["camera"]["status"]
-        if prev.get("cam") != cam and not (first and cam == "connected"):
-            lvl = {"connected": "INFO", "degraded": "WARN", "disconnected": "ERROR"}[cam]
-            log.add(lvl, "device", f"相机状态: {cam} — {dev['camera']['detail']}" + (f"（{dev['camera']['topics_ok']}/{dev['camera']['topics_total']} 话题）" if dev["camera"]["topics_total"] else ""))
-        elif first:
-            log.add("INFO", "device", f"相机状态: {cam}（{dev['camera']['topics_ok']}/{dev['camera']['topics_total']} 话题），ROS_DOMAIN_ID={dev['ros']['domain_id']}，磁盘剩余 {dev['disk'].get('free_gb', '?')} GB")
-        prev["cam"] = cam
-        bad = sorted(t["role"] for t in dev["topics"] if t["level"] == "fail")
-        if bad != prev.get("bad_topics") and not (first and not bad):
-            if bad:
-                log.add("WARN", "device", "话题无数据/超时: " + ", ".join(bad))
-            elif prev.get("bad_topics"):
-                log.add("INFO", "device", "话题全部恢复")
-        prev["bad_topics"] = bad
-        dl = dev["disk"].get("level")
-        if dl != prev.get("disk") and dl in ("warn", "low"):
-            log.add("ERROR" if dl == "low" else "WARN", "device", f"磁盘剩余 {dev['disk']['free_gb']} GB（{'低于安全下限' if dl == 'low' else '偏低'}）")
-        prev["disk"] = dl
-        errs = dev["ros"].get("monitor_errors") or []
-        if errs and errs[-1] != prev.get("mon_err"):
-            log.add("WARN", "device", "监控: " + errs[-1])
-            prev["mon_err"] = errs[-1]
+        self.device_tick(dev, first, recording_now)
 
-        # ---- jobs
         for j in svc.jobs.list(30):
             key = j["status"]
             if self.seen_jobs.get(j["id"]) == key:
@@ -142,35 +131,101 @@ class Watcher(threading.Thread):
             was = self.seen_jobs.get(j["id"])
             self.seen_jobs[j["id"]] = key
             if first and key != "running":
-                continue                                           # old finished jobs from before this console started
+                continue                                           # finished before this console started: history, not news
             if key == "running":
-                if was is None:
-                    log.add("INFO", "job", f"开始: {j['cmd_label']}", j.get("session"))
+                if was is None and j["kind"] in ("record", "preflight", "deliver", "verify", "inspect", "repair"):
+                    log.add("INFO", "job", {"record": "录制请求已受理：先预检再拉起 Recorder…", "preflight": "预检开始…"}.get(j["kind"], f"{JOB_ZH[j['kind']]}开始…"), j.get("session"))
             else:
                 self.job_done(j)
 
-        # ---- sessions
-        sess = focus_session(svc.roots)
-        sid = sess["id"] if sess else None
         if sess:
             self.session_tick(sess, first, now)
-        prev["sid"] = sid
+        else:
+            prev["sess"] = None
         self.auto_quality_tick(first)
 
     # ---------------------------------------------------------------------------------------------
+    def device_tick(self, dev: dict, first: bool, recording: bool):
+        log, prev = self.log, self.prev
+        cam = dev["camera"]
+        status = cam["status"]
+        n_ok, n_all = cam["topics_ok"], cam["topics_total"]
+        if first:
+            log.add("INFO", "device", (f"相机已连接（{n_ok}/{n_all} 个话题）" if status != "disconnected" else "等待相机连接（尚未发现相机话题）")
+                    + f"；ROS_DOMAIN_ID={dev['ros']['domain_id']}；磁盘剩余 {dev['disk'].get('free_gb', '?')} GB")
+            prev["cam"] = status
+            self.cam_ever_connected = status != "disconnected"
+            prev["bad_topics"] = sorted(t["role"] for t in dev["topics"] if t["level"] == "fail")
+        else:
+            c, k = self.cam_candidate
+            self.cam_candidate = (status, k + 1 if c == status else 1)
+            if self.cam_candidate[1] >= 2 and status != prev.get("cam"):            # 2 ticks stable: no spam while the link flaps
+                old = prev.get("cam")
+                if status == "disconnected":
+                    log.add("ERROR" if recording else "WARN", "device",
+                            ("录制中相机连接中断！" if recording else "相机连接中断：话题消失或不再有数据") + "（拔出 / 断电 / 网络中断）；重新连接后会自动恢复，无需重启控制台")
+                elif old == "disconnected":
+                    log.add("INFO", "device", ("相机已重新连接，预览已恢复" if self.cam_ever_connected else "相机已连接") + f"（{n_ok}/{n_all} 个话题）")
+                    self.cam_ever_connected = True
+                elif status == "connected":
+                    log.add("INFO", "device", "相机话题已全部恢复")
+                prev["cam"] = status
+            bad = sorted(t["role"] for t in dev["topics"] if t["level"] == "fail")
+            if status == "degraded" and bad != prev.get("bad_topics"):
+                log.add("WARN", "device", "话题无数据/超时: " + "、".join(bad))
+            prev["bad_topics"] = bad
+        dl = dev["disk"].get("level")
+        if dl != prev.get("disk") and dl in ("warn", "low"):
+            log.add("ERROR" if dl == "low" else "WARN", "device", f"磁盘剩余 {dev['disk']['free_gb']} GB（{'低于安全下限' if dl == 'low' else '偏低'}）")
+        elif dl == "ok" and prev.get("disk") in ("warn", "low"):
+            log.add("INFO", "device", f"磁盘空间已恢复：剩余 {dev['disk']['free_gb']} GB")
+        prev["disk"] = dl
+        errs = dev["ros"].get("monitor_errors") or []
+        if errs and errs[-1] != prev.get("mon_err"):
+            log.add("WARN", "device", "ROS 监控异常: " + errs[-1])
+            prev["mon_err"] = errs[-1]
+
+    # ---------------------------------------------------------------------------------------------
+    def _session_for_job(self, j: dict):
+        """newest session created by this record job (started after the job)."""
+        best = None
+        for d, ro in self.svc.roots.dirs():
+            if ro:
+                continue
+            s = summarize(d, ro, self.svc.root)
+            if (s.get("started_utc") or "") >= (j.get("started") or "") and (best is None or s["started_utc"] > best["started_utc"]):
+                best = s
+        return best
+
     def job_done(self, j: dict):
         log, kind, sid = self.log, j["kind"], j.get("session")
         res = j.get("result") or {}
-        name = {"preflight": "预检", "record": "启动录制", "stop": "停止录制", "deliver": "数据交付", "verify": "SHA256 校验", "inspect": "质量检测",
-                "repair": "人工恢复"}.get(kind, kind)
+        name = JOB_ZH.get(kind, kind)
         tail = [l for l in (j.get("output_tail") or "").strip().splitlines() if l.strip()]
         if kind in ("preflight", "record"):
-            lines = self._preflight_lines(j)
-            summ = next((l for l in reversed(tail) if l.startswith("summary:")), None)
-            if lines or summ:
-                log.add("INFO", "preflight", "预检: " + (summ or "").replace("summary: ", ""), sid)
-            for lvl, txt in lines:
-                log.add("WARN" if lvl == "WARN" else "ERROR", "preflight", txt, sid)
+            checks = res.get("checks") or []
+            if kind == "record":
+                s = self._session_for_job(j)
+                sid = s["id"] if s else None
+                if s:
+                    checks = (read_json(Path(s["path"]) / "preflight.json", {}) or {}).get("checks") or checks
+            if not checks:
+                checks = zh.parse_preflight_text(j.get("output_tail") or "")
+            if checks:
+                for lvl, txt in zh.preflight_lines(checks, None, self.seen_known):
+                    log.add(lvl, "preflight", txt, sid)
+        if kind == "record":
+            s = self._session_for_job(j)
+            if j["status"] == "ok":
+                return                                              # session_tick announces the running recorder
+            if s:
+                return                                              # recorder died after the session was created: session_tick reports ONE failure line
+            why = "预检未通过，未创建会话" if any("REFUSING" in l and "preflight FAIL" in l for l in tail) else (
+                "未发现相机或必需话题，未创建会话" if any("camera/required topics missing" in l for l in tail) else "未创建会话")
+            log.add("ERROR", "job", f"录制未启动：{why}（{'超时' if j['status'] == 'timeout' else '退出码 ' + str(j.get('rc'))}）", None)
+            return
+        if kind == "preflight":
+            return
         if j["status"] == "ok":
             extra = ""
             if kind == "verify":
@@ -178,46 +233,23 @@ class Watcher(threading.Thread):
                 extra = f"：{v.get('checked')} 个文件全部匹配"
                 if v.get("unlisted"):
                     log.add("WARN", "job", f"SHA256 清单外的文件: {', '.join(v['unlisted'])}", sid)
-            log.add("INFO", "job", f"{name} 完成{extra}（{j.get('duration_s')} s）", sid)
-        elif j["status"] == "warn":
-            log.add("WARN", "job", f"{name} 结果 WARN（退出码 {j.get('rc')}）——不是失败", sid)
-        else:
-            why = ""
-            if kind == "record":
-                why = next((l for l in reversed(tail) if "REFUSING" in l or "ERROR" in l), tail[-1] if tail else "")
-            elif kind == "verify":
+            if kind in ("inspect", "repair"):
+                return                                              # reported by the quality summary below
+            log.add("INFO", "job", f"{name}完成{extra}（{j.get('duration_s')} s）", sid)
+        elif j["status"] == "warn" and kind not in ("inspect", "repair"):
+            log.add("WARN", "job", f"{name}结果为警告（退出码 {j.get('rc')}），不是失败", sid)
+        elif kind not in ("inspect", "repair") or j["status"] in ("timeout", "error"):
+            if kind == "verify":
                 v = res.get("sha256") or {}
-                why = f"不一致 {v.get('mismatch')} 缺失 {v.get('missing')}"
+                why = f"不一致 {v.get('mismatch') or '无'}，缺失 {v.get('missing') or '无'}"
             else:
-                why = tail[-1] if tail else ""
-            log.add("ERROR", "job", f"{name} {'超时' if j['status'] == 'timeout' else '失败'}（rc {j.get('rc')}）: {why[:300]}", sid)
-            if len(tail) > 1 and kind not in ("preflight", "record", "inspect", "repair"):
-                log.add("ERROR", "job", "输出摘要: " + " | ".join(tail[-4:])[:600], sid)
-        if kind in ("inspect", "repair"):
-            checks = res.get("checks") or []
-            nw = [c for c in checks if c["level"] in ("WARN", "FAIL")]
-            log.add("WARN" if nw else "INFO", "quality", f"质量检测（inspect）完成: {len(checks)} 项，{sum(1 for c in nw if c['level'] == 'FAIL')} FAIL / {sum(1 for c in nw if c['level'] == 'WARN')} WARN"
-                    "（输出在控制台独立目录，未修改会话目录）", sid)
-            for c in nw:
-                log.add("ERROR" if c["level"] == "FAIL" else "WARN", "quality", f"{c['level']} {c['title']}" + (f" — {c['detail'].splitlines()[0]}" if c.get("detail") else ""), sid)
+                why = ""
+            log.add("ERROR", "job", f"{name}{'超时' if j['status'] == 'timeout' else '失败'}（退出码 {j.get('rc')}）" + (f"：{why}" if why else "，输出摘要见会话日志"), sid)
         if kind == "stop" and j["status"] != "ok":
             log.add("WARN", "job", "停止命令返回非 0：录制可能以异常状态结束，请查看会话状态", sid)
-
-    def _preflight_lines(self, j: dict) -> list[tuple[str, str]]:
-        res = j.get("result") or {}
-        out = []
-        if res.get("checks"):
-            for c in res["checks"]:
-                if c["level"] in ("WARN", "FAIL"):
-                    out.append((c["level"], f"预检 {c['level']}: {c['title']}" + (f"（{c['detail'].splitlines()[0]}）" if c.get("detail") else "")))
-            return out
-        text = (j.get("output_tail") or "").splitlines()                                  # record: human-readable report
-        for i, l in enumerate(text):
-            if l.startswith("[WARN]") or l.startswith("[FAIL]"):
-                lvl = "WARN" if l.startswith("[WARN]") else "FAIL"
-                det = text[i + 1].strip() if i + 1 < len(text) and text[i + 1].startswith("         ") else ""
-                out.append((lvl, f"预检 {lvl}: {l[7:].strip()}" + (f"（{det[:120]}）" if det else "")))
-        return out
+        if kind in ("inspect", "repair") and res.get("checks") is not None:
+            for lvl, txt in zh.inspect_lines(res.get("checks") or [], set()):
+                log.add(lvl, "quality", txt, sid)
 
     # ---------------------------------------------------------------------------------------------
     def session_tick(self, s: dict, first: bool, now: float):
@@ -225,25 +257,30 @@ class Watcher(threading.Thread):
         sid, state = s["id"], s["state"]
         key = (sid, state, s["delivery"], s["sha"], s["quality"])
         pk = prev.get("sess")
+        live = state in ("RECORDING", "FINALIZING")
         if pk != key:
             if first:
-                log.add("ERROR" if state == "FAILED" else "INFO", "session", f"当前会话 {sid}: {state}" + ("（控制台已接管显示，录制不受影响）" if state == "RECORDING" else ""), sid)
-                if state == "FAILED":
-                    for r in s["failure_reasons"]:
-                        log.add("ERROR", "session", "失败原因: " + r, sid)
+                if live:
+                    log.add("INFO", "session", f"检测到进行中的录制 {sid}（{'录制中' if state == 'RECORDING' else '收尾中'}）：控制台已接管显示，录制不受影响", sid)
+                elif svc.is_current(s) and state == "FAILED":
+                    log.add("WARN", "session", f"会话 {sid} 在控制台停止期间异常结束：{'；'.join(s['failure_reasons'][:2])}", sid)
+                # history: silent
             else:
-                if pk is None or pk[0] != sid:
+                same = pk and pk[0] == sid
+                if not same:
                     log.add("INFO", "session", f"会话 {sid} 已创建", sid)
-                if pk and pk[0] == sid and pk[1] != state:
+                if (not same) or pk[1] != state:
                     self.state_msg(s)
-                if pk and pk[0] == sid and pk[2] != s["delivery"]:
+                if same and pk[2] != s["delivery"]:
                     self.delivery_msg(s)
-                if pk and pk[0] == sid and pk[3] != s["sha"] and s["sha"] != "none":
-                    log.add("INFO" if s["sha"] == "ok" else "ERROR", "delivery", f"SHA256 校验: {s['sha']}", sid)
-                if pk and pk[0] == sid and pk[4] != s["quality"] and s["quality"] != "none":
+                if same and pk[3] != s["sha"] and s["sha"] != "none":
+                    # "unverified" = SHA256SUMS exists but is not verified yet (transient while delivery runs): informational, never an error
+                    log.add({"ok": "INFO", "failed": "ERROR"}.get(s["sha"], "INFO"), "delivery",
+                            {"ok": "SHA256 校验通过", "failed": "SHA256 校验失败：文件与清单不一致"}.get(s["sha"], "SHA256 清单已生成，尚待校验"), sid)
+                if same and pk[4] != s["quality"] and s["quality"] != "none":
                     self.quality_msg(s)
             prev["sess"] = key
-        # supervisor events (dedup)
+        # supervisor events: informational ones are covered by the state lines; keep warnings, drop error events duplicated by the failure line
         d = Path(s["path"])
         st = read_json(d / "session.json", {}) or {}
         for ev in (st.get("events") or []):
@@ -251,65 +288,75 @@ class Watcher(threading.Thread):
             if k in self.seen_sup_events:
                 continue
             self.seen_sup_events.add(k)
-            if first and not s["state"] in ("RECORDING",):
+            if first and not live:
                 continue
-            msg = ev.get("msg", "")
-            if msg.startswith("started: "):
-                msg = "Recorder 已启动: ros2 bag record -s sqlite3 …（" + str(len(msg)) + " 字符命令，见 recorder.log）"
-            log.add({"warn": "WARN", "error": "ERROR"}.get(ev.get("level"), "INFO"), "recorder", msg, sid)
-        # recording progress every 10 s
+            msg, lvl = ev.get("msg", ""), ev.get("level")
+            if lvl == "warn":
+                zhm = ("磁盘剩余空间接近下限" if "approaching minimum" in msg else "Bag 已 15 s 没有增长（发布者停滞？）" if "has not grown" in msg else
+                       "Bag 增长已恢复" if "resumed" in msg else None)
+                log.add("WARN", "recorder", zhm or "Recorder 警告（详见 recorder.log）", sid)
+            elif lvl == "error" and ("low disk" in msg or "free disk" in msg):
+                log.add("ERROR", "recorder", "磁盘空间低于下限，录制被中止", sid)
         if state == "RECORDING":
+            rec = svc.recording(s) or {}
+            hb = rec.get("heartbeat_age_s")
             if now - self.last_progress >= 10:
                 self.last_progress = now
-                rec = svc.recording(s) or {}
-                hb = rec.get("heartbeat_age_s")
-                spd = rec.get("write_bytes_per_s")
-                tgt = rec.get("duration_target_s")
+                spd, tgt = rec.get("write_bytes_per_s"), rec.get("duration_target_s")
                 log.add("WARN" if (hb is not None and hb > 5) else "INFO", "recorder",
                         f"录制中 {fmt_dur(rec.get('elapsed_s'))}" + (f" / {fmt_dur(tgt)}" if tgt else "") + f"  Bag {(rec.get('bag_bytes') or 0) / 1e9:.2f} GB"
-                        + (f"  写入 {spd / 1e6:.1f} MB/s" if spd else "") + (f"  心跳 {hb:.1f}s" if hb is not None else "") + ("  ⚠ 心跳超时" if hb is not None and hb > 5 else ""), sid)
-            hb = (svc.recording(s) or {}).get("heartbeat_ok")
-            if prev.get("hb_ok") is True and hb is False:
-                log.add("ERROR", "recorder", "Recorder 心跳超过 5 s 未更新（supervisor 可能卡住或失联）", sid)
-            prev["hb_ok"] = hb
+                        + (f"  写入 {spd / 1e6:.1f} MB/s" if spd else "") + (f"  心跳 {hb:.1f} s" if hb is not None else ""), sid)
+            ok = rec.get("heartbeat_ok")
+            # A stale heartbeat is only a fault while the recorder is meant to be running: when the duration is reached or a stop is in
+            # flight the supervisor waits for the recorder to flush after SIGINT and stops refreshing it (healthy, can take tens of seconds).
+            tgt, el = rec.get("duration_target_s"), rec.get("elapsed_s")
+            winding = bool(tgt and el is not None and el >= tgt - 3) or any(j.get("kind") == "stop" for j in svc.jobs.running())
+            if ok is False and not winding:
+                self.hb_bad_since = self.hb_bad_since or now
+                if now - self.hb_bad_since >= 8 and not prev.get("hb_reported"):
+                    prev["hb_reported"] = True
+                    log.add("ERROR", "recorder", "Recorder 心跳超过 5 s 未更新（supervisor 可能卡住或失联）", sid)
+            elif ok is True:
+                self.hb_bad_since = None
+                if prev.get("hb_reported"):
+                    prev["hb_reported"] = False
+                    log.add("INFO", "recorder", "Recorder 心跳已恢复", sid)
+            elif winding:
+                self.hb_bad_since = None
+            prev["hb_ok"] = ok
         else:
             prev["hb_ok"] = None
-        # auto-quality marker
-        if state in ("RECORDING", "FINALIZING") and not s.get("read_only"):
+            prev["hb_reported"] = False
+            self.hb_bad_since = None
+        if live and not s.get("read_only"):
             (self.auto_dir / sid).touch()
 
     def state_msg(self, s):
-        log, st = self.log, s["state"]
-        sid = s["id"]
+        log, st, sid = self.log, s["state"], s["id"]
         if st == "RECORDING":
-            log.add("INFO", "session", "录制开始", sid)
+            log.add("INFO", "recorder", "Recorder 已启动，录制开始", sid)
         elif st == "FINALIZING":
-            log.add("INFO", "session", "录制结束，正在收尾并生成交付文件（manifest / quality_report / SHA256SUMS）…", sid)
+            log.add("INFO", "session", "录制已结束，正在生成交付文件（质量报告 / SHA256 清单）…", sid)
         elif st == "COMPLETE":
-            log.add("INFO", "session", f"会话完成并已交付（质量 {s['quality'].upper()}，SHA256 {s['sha']}）", sid)
+            log.add("INFO", "session", f"会话完成并已交付（质量 {s['quality'].upper()}，SHA256 {'通过' if s['sha'] == 'ok' else s['sha']}）", sid)
         elif st == "FAILED":
-            for r in s["failure_reasons"]:
-                log.add("ERROR", "session", "失败: " + r, sid)
-            log.add("ERROR", "session", "会话 FAILED。原始 DB3 与日志已保留；可在「历史会话」中查看日志 / 人工恢复。", sid)
+            rs = s["failure_reasons"]
+            core = [r for r in rs if not r.startswith("无数据话题") and "metadata.yaml" not in r][:2] or rs[:2]
+            log.add("ERROR", "session", "录制失败：" + "；".join(core) + "。原始 DB3 与日志已保留，可在「会话详情」查看日志 / 人工恢复", sid)
 
     def delivery_msg(self, s):
         sid, ds = s["id"], s["delivery"]
         if ds == "running":
-            self.log.add("INFO", "delivery", "交付进行中…（生成 quality_report.json 与 SHA256SUMS）", sid)
+            self.log.add("INFO", "delivery", "数据交付进行中…（生成 quality_report.json 与 SHA256SUMS）", sid)
         elif ds == "complete":
-            self.log.add("INFO", "delivery", "交付完成：quality_report.json / SHA256SUMS / delivery.json 已生成", sid)
+            self.log.add("INFO", "delivery", "数据交付完成（基础质量报告、SHA256 清单已生成并校验）", sid)
         elif ds in ("failed", "missing"):
-            self.log.add("ERROR", "delivery", "交付失败，可在「历史会话」中重试交付", sid)
+            self.log.add("ERROR", "delivery", "数据交付失败：可在「会话详情」中重试交付", sid)
 
     def quality_msg(self, s):
         q = read_json(Path(s["path"]) / "quality_report.json", {}) or {}
-        fl = q.get("findings") or []
-        self.log.add({"pass": "INFO", "warn": "WARN", "fail": "ERROR"}.get(s["quality"], "INFO"), "quality",
-                     f"质量报告: {s['quality'].upper()}（{len(fl)} 项发现）", s["id"])
-        for f in fl[:12]:
-            self.log.add("ERROR" if f["level"] == "FAIL" else "WARN", "quality", f"{f['level']} {f['id']}: {f['msg']}", s["id"])
-        if len(fl) > 12:
-            self.log.add("WARN", "quality", f"……另有 {len(fl) - 12} 项发现，见 quality_report.json", s["id"])
+        for lvl, txt in zh.quality_lines(q.get("findings") or [], s["quality"], self.seen_quality):
+            self.log.add(lvl, "quality", txt, s["id"])
 
     # ---------------------------------------------------------------------------------------------
     def auto_quality_tick(self, first: bool):
@@ -324,18 +371,18 @@ class Watcher(threading.Thread):
             if s["state"] in ("RECORDING", "FINALIZING"):
                 continue
             if not svc.settings()["auto_quality"]:
-                self.log.add("INFO", "quality", "自动质量检测已关闭：跳过主动质量诊断（录制、交付、SHA256 不受影响）", s["id"])
+                self.log.add("INFO", "quality", "自动质量检测已关闭：跳过额外主动诊断（基础质量报告与 SHA256 校验照常生成）", s["id"])
                 mk.unlink(missing_ok=True)
                 continue
             if not s["_internal"]["has_db3"]:
-                self.log.add("WARN", "quality", "没有 DB3 数据，跳过质量检测", s["id"])
+                self.log.add("WARN", "quality", "没有 DB3 数据，跳过质量诊断", s["id"])
                 mk.unlink(missing_ok=True)
                 continue
             try:
                 svc.inspect({"session": s["id"]})
-                self.log.add("INFO", "quality", "自动质量检测已启动（inspect，独立输出目录，不修改会话目录）", s["id"])
+                self.log.add("INFO", "quality", "自动质量诊断已启动（独立输出目录，不修改会话目录）", s["id"])
                 mk.unlink(missing_ok=True)
             except Exception as e:                      # busy / recording elsewhere: retry next tick
                 if getattr(e, "code", "") not in ("busy", "recording_in_progress"):
-                    self.log.add("ERROR", "quality", f"自动质量检测无法启动: {e}", s["id"])
+                    self.log.add("ERROR", "quality", f"自动质量诊断无法启动: {e}", s["id"])
                     mk.unlink(missing_ok=True)

@@ -21,9 +21,45 @@ from .session import (BAG, LOG, MANIFEST, PLAN, STATE, active_marker, active_ses
 
 MAX_BAG_SIZE = 2 * 1024**3
 CACHE = 256 * 1024**2
+STORAGES = ("sqlite3", "mcap")
+
+
+def storage_choice(env=None) -> tuple[str, str | None, list[str]]:
+    """-> (storage_id, storage_config_file|None, ament_overlay_prefixes) from the environment (decided at `record`, stored in plan.json).
+    INSIGHT_STORAGE=sqlite3|mcap (default sqlite3 = historic behaviour)
+    INSIGHT_STORAGE_CONFIG=<yaml>   passed as --storage-config-file (mcap: e.g. chunkSize / compression; default none = no compression)
+    INSIGHT_ROS_OVERLAY=<prefix>[:<prefix>...]  user-level ament prefixes (e.g. ~/.insight_ros_overlay/opt/ros/humble providing
+        rosbag2_storage_mcap without sudo) prepended to AMENT_PREFIX_PATH / LD_LIBRARY_PATH for the recorder child only."""
+    env = os.environ if env is None else env
+    st = (env.get("INSIGHT_STORAGE") or "sqlite3").strip().lower()
+    if st not in STORAGES:
+        raise SystemExit(f"INSIGHT_STORAGE must be one of {STORAGES}, got {st!r}")
+    cfg = (env.get("INSIGHT_STORAGE_CONFIG") or "").strip() or None
+    ov = [str(Path(x).expanduser()) for x in (env.get("INSIGHT_ROS_OVERLAY") or "").split(":") if x.strip()]
+    return st, cfg, ov
+
+
+def child_env(overlay: list[str]) -> dict:
+    env = dict(os.environ)
+    if overlay:
+        env["AMENT_PREFIX_PATH"] = ":".join(overlay + [env.get("AMENT_PREFIX_PATH", "")]).rstrip(":")
+        env["LD_LIBRARY_PATH"] = ":".join([str(Path(o) / "lib") for o in overlay] + [env.get("LD_LIBRARY_PATH", "")]).rstrip(":")
+    return env
 EARLY_S = 10.0          # a recorder that dies within this many seconds is an "early failure" (start-up problem)
 READY_S = 3.0           # `record` only reports success once the recorder survived this long and printed "Recording..."
 TAIL_LINES = 30         # recorder.log lines kept in session.json / manifest.json after an abnormal exit
+
+
+def _mcap_compression(cfg_path: str | None) -> str:
+    """Compression named in the --storage-config-file (rosbag2 mcap plugin default: none)."""
+    if not cfg_path:
+        return "none"
+    try:
+        import yaml
+        c = (yaml.safe_load(open(cfg_path)) or {}).get("compression") or "None"
+        return str(c).lower()
+    except Exception:
+        return "unknown"
 
 
 def topic_list(disc: Discovery, image_mode: str, include_extra: bool, qos: dict | None = None) -> list[dict]:
@@ -94,9 +130,11 @@ def start(args) -> int:
                              or prof.get("global_topics", {}).get(t["role"], {}).get("required"))
         t["frame_id"] = ((probe.get(t["name"]) or {}).get("first") or {}).get("frame_id")
     depth_enabled = disc.depth_publishing
+    storage, storage_cfg, overlay = storage_choice()
     plan = {
         "session_id": sid, "topics": topics, "min_free_gb": min_free, "duration_s": args.duration,
         "max_bag_size": MAX_BAG_SIZE, "cache": CACHE, "ros2": "ros2",
+        "storage": storage, "storage_config": storage_cfg, "ros_overlay": overlay,
     }
     write_json(sdir / PLAN, plan)
     manifest = {
@@ -118,7 +156,9 @@ def start(args) -> int:
                   "note": None if depth_enabled else "Depth not enabled on the camera (default). "
                                                       "Not recorded; camera config was not modified."},
         "topics": topics,
-        "bag": {"dir": BAG, "storage": "sqlite3", "max_bag_size": MAX_BAG_SIZE},
+        "bag": {"dir": BAG, "storage": storage, "max_bag_size": MAX_BAG_SIZE,
+                "storage_config": storage_cfg, "compression": _mcap_compression(storage_cfg) if storage == "mcap" else None,
+                "files_glob": "*.mcap" if storage == "mcap" else "*.db3"},
         "disk": {"path": ctx["disk"]["path"], "free_gb_start": ctx["disk"]["free_gb"], "min_free_gb": min_free},
         "preflight": {"exit_code": rep.exit_code,
                       "warnings": [c["title"] for c in rep.checks if c["level"] in ("WARN", "FAIL")]},
@@ -158,7 +198,7 @@ def start(args) -> int:
             print(f"  {fail['summary']}", file=sys.stderr)
         for ln in (st.get("recorder_stderr_tail") or [])[-6:]:
             print(f"  | {ln}", file=sys.stderr)
-        print(f"  session kept for diagnosis (bag/*.db3 is NOT deleted): {sdir}", file=sys.stderr)
+        print(f"  session kept for diagnosis (bag/*.db3|*.mcap is NOT deleted): {sdir}", file=sys.stderr)
         return 2
     print(f"\nrecording started: {sdir}\n  supervisor pid {p.pid}; stop with: insight-capture stop")
     return 0
@@ -236,12 +276,14 @@ def supervise(sdir: Path) -> int:
     state = {"status": "recording", "supervisor_pid": os.getpid(), "child_pid": None,
              "started_utc": utc_now(), "events": []}
     bag = sdir / BAG
-    cmd = [plan["ros2"], "bag", "record", "-o", str(bag), "-s", "sqlite3",
+    cmd = [plan["ros2"], "bag", "record", "-o", str(bag), "-s", plan.get("storage") or "sqlite3",
            "-b", str(plan["max_bag_size"]), "--max-cache-size", str(plan["cache"]),
            "--include-unpublished-topics"] + [t["name"] for t in plan["topics"]]
     ov = write_qos_overrides(sdir, plan["topics"])
     if ov:
         cmd += ["--qos-profile-overrides-path", str(ov)]
+    if plan.get("storage_config"):
+        cmd += ["--storage-config-file", str(plan["storage_config"])]
     flag = _Flag()
 
     def on_sig(signum, _f):
@@ -252,7 +294,7 @@ def supervise(sdir: Path) -> int:
 
     logf = open(sdir / LOG, "a")
     child = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             preexec_fn=_child_preexec)
+                             preexec_fn=_child_preexec, env=child_env(plan.get("ros_overlay") or []))
     state["child_pid"] = child.pid
     state["phase"] = "starting"          # -> "running" once the recorder printed "Recording..." and survived READY_S
     _event(sdir, state, "info", "started: " + " ".join(cmd))

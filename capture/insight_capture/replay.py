@@ -19,7 +19,7 @@ def replay(args) -> int:
         return 2
     bag = sdir / BAG if (sdir / BAG).exists() else sdir
     if not bagdb.db_files(bag):
-        print(f"no db3 files in {bag}", file=sys.stderr)
+        print(f"no rosbag2 storage files (*.db3 / *.mcap) in {bag}", file=sys.stderr)
         return 2
     if not (bag / "metadata.yaml").exists():
         print(f"{bag} has no metadata.yaml (unclean recording). Run: insight-capture inspect {sdir} --repair",

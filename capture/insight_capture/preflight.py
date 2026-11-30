@@ -92,8 +92,9 @@ def run_preflight(profile_path=None, prefix=None, probe_s: float = 5.0, firmware
     rep.add("INFO", "ros_net", f"ROS_DOMAIN_ID={ros['domain_id']} ROS_LOCALHOST_ONLY={ros['localhost_only']}",
             f"Fast DDS profile: {ros['fastdds_profile'] or 'none'}")
     bag = sysinfo.rosbag2_info()
-    ok = bag["ok"] and "sqlite3" in bag["storage_plugins"]
-    rep.add("PASS" if ok else "FAIL", "rosbag2", "rosbag2 with sqlite3 storage plugin",
+    want = (os.environ.get("INSIGHT_STORAGE") or "sqlite3").strip().lower()
+    ok = bag["ok"] and want in bag["storage_plugins"]
+    rep.add("PASS" if ok else "FAIL", "rosbag2", f"rosbag2 with {want} storage plugin",
             "" if ok else (bag["error"] or f"plugins: {bag['storage_plugins']}"))
 
     # 2. firmware --------------------------------------------------------
@@ -189,8 +190,9 @@ def run_preflight(profile_path=None, prefix=None, probe_s: float = 5.0, firmware
         rep.add("PASS", "camera_found", f"Camera prefix: '{disc.prefix or '/'}'",
                 "\n".join(disc.notes) or f"profile {prof['profile']} (verified={prof.get('verified')})")
         if not prof.get("verified"):
-            rep.add("WARN", "profile_unverified", "Topic profile is not verified against v2.1.4",
-                    "edit config/topics_v2.1.4.yaml once the real topic list is known")
+            rep.add("WARN", "profile_unverified", f"Topic profile {prof['profile']} is not fully verified (file-level verified=false)",
+                    f"profile file {prof.get('_path')}; firmware baseline {prof.get('firmware_baseline')}. Per-role verification is listed in the profile; "
+                    "the file-level flag stays false until a native-Ubuntu run exists.")
 
         sel = disc.chosen(image_mode)
         for role in disc.missing_required:

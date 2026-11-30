@@ -166,7 +166,17 @@ def summarize(sdir: Path, read_only: bool = False, primary: Path | None = None, 
     reasons: list[str] = []
 
     # ---- record status (what the recorder side says, corrected by the process table)
-    if raw in ("recording", "starting", "finalizing"):
+    young_new = False                      # session.json not written yet but plan/manifest are fresh: `record` is still starting up (not a failure)
+    if not st:
+        for nm in (PLAN, MANIFEST):
+            try:
+                if now - (sdir / nm).stat().st_mtime < 120:
+                    young_new = True
+            except OSError:
+                pass
+    if young_new and raw in ("unknown", "recording", "starting", "recording_manifest"):
+        rec = "starting"
+    elif raw in ("recording", "starting", "finalizing"):
         young = False
         try:
             young = now - (sdir / STATE).stat().st_mtime < 120
@@ -281,6 +291,7 @@ def summarize(sdir: Path, read_only: bool = False, primary: Path | None = None, 
         "stop_reason": st.get("stop_reason") or man.get("stop_reason"), "duration_s": dur, "bag_bytes": bag_size(bag), "total_bytes": total_bytes,
         "quality": quality, "delivery": deliv_state, "sha": sha, "failure_reasons": reasons if state == "FAILED" else [],
         "read_only": sess_ro, "duration_target_s": plan.get("duration_s"),
+        "ended_utc": st.get("ended_utc") or (man.get("time") or {}).get("end_utc"), "last_seen_utc": st.get("heartbeat_utc") or started_utc,
         "actions": {
             "deliver": can_write and rec in ("complete", "recovered") and deliv_state in ("failed", "missing", "complete", "none"),
             "verify": not sess_ro and state != "RECORDING" and has_sums,

@@ -34,7 +34,7 @@ Source codes (full list with file paths in §5.6): **D0** = vendor guide v1.2.0,
 
 | file | content | written by / when |
 |---|---|---|
-| `bag/` | **raw recording: rosbag2, sqlite3 storage, CDR**, split at 2 GiB (`bag_N.db3`, `metadata.yaml`). **Not MCAP** — no MCAP plugin exists in this ROS install and none was ever used by the recorder. Messages are stored exactly as received; no preview or derived image is ever stored here | recorder, during recording |
+| `bag/` | **raw recording: rosbag2, CDR**, split at 2 GiB (`metadata.yaml` + `bag_N.db3` for the default **sqlite3** storage; `bag_N.mcap` when the session was recorded with the opt-in `INSIGHT_STORAGE=mcap`, V1.1). The storage id used is stored in `plan.json` / `manifest.json` (`bag.storage`); **default and all historic sessions: sqlite3 — Not MCAP** (readers must dispatch on `bag.storage` / file suffix). Messages are stored exactly as received; no preview or derived image is ever stored here | recorder, during recording |
 | `manifest.json` | dataset description (§3) | at start; finalised at stop |
 | `plan.json`, `preflight.json` | what was asked / preflight report at start | start |
 | `session.json` | live state + heartbeat (status, pids, bag bytes, free disk, events) | supervisor |
@@ -203,3 +203,5 @@ Empty topics (publisher exists, 0 messages in every run, not in the guides): `in
 * **v0.3 addendum (2026-11-27, capture workbench)**: §2 now specifies the dataset deliverables (`quality_report.json`, `SHA256SUMS`, `delivery.json`, `contract/` snapshot) and states that the raw store is rosbag2 **sqlite3, not MCAP**; manifest `schema_version` 0.3-draft (additive fields). No status in §5 changed.
 * **v0.3 (2026-11-27)**: official v1.2.0/v1.2.1 added next to the fw 2.1.5 measurements; per-field status and source codes; delivered-rate and count-loss definitions (VIO "0.15–0.4 % loss" in earlier notes was the gap-based estimate; by count 0.056/0.100 %); deviations table; generated tables + consistency tests. No status was raised from a document.
 * v0.2 (2026-11-26): first version from real 2.1.5 data.
+
+* **v0.3.1 addendum (2026-11-30, capture V1.1)**: the recorder can opt in to MCAP storage (`INSIGHT_STORAGE=mcap`, optional `INSIGHT_ROS_OVERLAY` for a user-level `rosbag2_storage_mcap`); default stays sqlite3. Message payloads, `recv` timestamps and header stamps are byte-identical between the two stores. No status in §5 changed.

@@ -47,7 +47,15 @@ def ros_info() -> dict:
 
 
 def rosbag2_info() -> dict:
-    rc, out = run(["ros2", "bag", "list", "storage"], 20)
+    """Storage plugins visible to the recorder child (INSIGHT_ROS_OVERLAY prefixes included, e.g. a user-level mcap plugin)."""
+    import subprocess
+    from .recorder import child_env, storage_choice
+    try:
+        rc_, out_ = subprocess.run(["ros2", "bag", "list", "storage"], capture_output=True, text=True, timeout=20,
+                                   env=child_env(storage_choice()[2])), None
+        rc, out = rc_.returncode, (rc_.stdout + rc_.stderr).strip()
+    except (OSError, subprocess.SubprocessError, SystemExit) as e:
+        rc, out = 1, str(e)
     return {"ok": rc == 0, "storage_plugins": out.splitlines() if rc == 0 else [], "error": None if rc == 0 else out}
 
 

@@ -94,15 +94,7 @@ def snapshot_contract(sdir: Path, profile_path: str | None = None) -> dict:
 
 # ------------------------------------------------------------------ calibration / readability helpers
 def _first_message(bag: Path, topic: str) -> bytes | None:
-    for f in bagdb.db_files(bag):
-        con = bagdb._connect(f)
-        try:
-            r = con.execute("SELECT m.data FROM messages m JOIN topics t ON t.id=m.topic_id WHERE t.name=? ORDER BY m.id LIMIT 1", (topic,)).fetchone()
-        finally:
-            con.close()
-        if r:
-            return bytes(r[0])
-    return None
+    return bagdb.first_message(bag, topic)          # sqlite3 (*.db3) and MCAP (*.mcap)
 
 
 def calibration_check(bag: Path, topics: list[dict]) -> dict:
@@ -208,7 +200,7 @@ def build_quality_report(sdir: Path, profile_path: str | None = None) -> dict:
     # -- readability --------------------------------------------------------------
     files = bagdb.db_files(bag)
     read = {"db_files": [f.name for f in files], "metadata_present": (bag / "metadata.yaml").exists()}
-    scan = bagdb.scan(bag, th["gap_factor"]) if files else {"topics": {}, "files": [], "errors": ["no db3 files"]}
+    scan = bagdb.scan(bag, th["gap_factor"]) if files else {"topics": {}, "files": [], "errors": ["no rosbag2 storage files (*.db3 / *.mcap)"]}
     read["sqlite_errors"] = scan["errors"]
     read["total_messages"] = sum(s["count"] for s in scan["topics"].values())
     if scan["errors"]:

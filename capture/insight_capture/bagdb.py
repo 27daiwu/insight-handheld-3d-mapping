@@ -1,19 +1,18 @@
-"""Read rosbag2 sqlite3 storage directly (works without metadata.yaml, i.e. after a crash)."""
+"""Read rosbag2 storage directly (works without metadata.yaml, i.e. after a crash).
+
+sqlite3 (*.db3, historic) is read with the original SQL below; MCAP (*.mcap) goes through bagio.McapFile (same results)."""
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
+from . import bagio
 from .stats import analyze, has_header, parse_header_stamp
 
 
 def db_files(bag: Path) -> list[Path]:
-    def idx(p: Path):
-        try:
-            return int(p.stem.rsplit("_", 1)[1])
-        except (IndexError, ValueError):
-            return 0
-    return sorted(bag.glob("*.db3"), key=idx)
+    """Storage files in split order: *.db3 and/or *.mcap (name kept for API compatibility)."""
+    return bagio.storage_files(bag)
 
 
 def _connect(p: Path) -> sqlite3.Connection:
@@ -24,6 +23,13 @@ def topics(bag: Path) -> dict[str, dict]:
     """name -> {type, serialization_format, qos} merged over all db files."""
     out: dict[str, dict] = {}
     for f in db_files(bag):
+        if f.suffix == ".mcap":
+            try:
+                for n, t in bagio.McapFile(f).topics().items():
+                    out.setdefault(n, t)
+            except (bagio.BagFormatError, OSError):
+                pass
+            continue
         try:
             con = _connect(f)
             cols = [r[1] for r in con.execute("PRAGMA table_info(topics)")]
@@ -51,6 +57,20 @@ def scan(bag: Path, gap_factor: float = 1.5, nominal: dict[str, float] | None = 
     errors, files = [], []
     for f in db_files(bag):
         files.append({"name": f.name, "size": f.stat().st_size})
+        if f.suffix == ".mcap":
+            try:
+                mf = bagio.McapFile(f)
+                for n, ts, head, ln in mf.iter_messages(head=12):
+                    if n not in recv:
+                        continue
+                    recv[n].append(ts)
+                    sizes[n] += ln or 0
+                    stamps[n].append(parse_header_stamp(head) if has_header(tinfo[n]["type"]) and n not in tf_topics else None)
+                if mf.truncated:
+                    errors.append(f"{f.name}: truncated MCAP (unclean stop; data up to the last complete chunk was read)")
+            except (bagio.BagFormatError, OSError) as e:
+                errors.append(f"{f.name}: {e}")
+            continue
         try:
             con = _connect(f)
             names = {r[0]: r[1] for r in con.execute("SELECT id, name FROM topics")}
@@ -80,6 +100,14 @@ def tf_frames(bag: Path, topic_names=("/tf", "/tf_static")) -> set[tuple[str, st
     from tf2_msgs.msg import TFMessage
     edges: set[tuple[str, str]] = set()
     for f in db_files(bag):
+        if f.suffix == ".mcap":
+            try:
+                for data in bagio.McapFile(f).messages_of(set(topic_names), limit=20000):
+                    for t in deserialize_message(data, TFMessage).transforms:
+                        edges.add((t.header.frame_id.strip("/"), t.child_frame_id.strip("/")))
+            except (bagio.BagFormatError, OSError):
+                pass
+            continue
         try:
             con = _connect(f)
             ids = [r[0] for r in con.execute("SELECT id FROM topics WHERE name IN (%s)" %
@@ -100,6 +128,16 @@ def read_series(bag: Path) -> dict[str, dict]:
     tinfo = topics(bag)
     out = {n: {"stamps": [], "recv": [], "type": t["type"]} for n, t in tinfo.items()}
     for f in db_files(bag):
+        if f.suffix == ".mcap":
+            try:
+                for n, ts, head, _ln in bagio.McapFile(f).iter_messages(head=12):
+                    if n not in out:
+                        continue
+                    out[n]["recv"].append(ts)
+                    out[n]["stamps"].append(parse_header_stamp(head) if has_header(out[n]["type"]) else None)
+            except (bagio.BagFormatError, OSError):
+                pass
+            continue
         try:
             con = _connect(f)
             names = {r[0]: r[1] for r in con.execute("SELECT id, name FROM topics")}
@@ -113,3 +151,24 @@ def read_series(bag: Path) -> dict[str, dict]:
         except sqlite3.DatabaseError:
             continue
     return out
+
+
+def first_message(bag: Path, topic: str) -> bytes | None:
+    """Payload of the first stored message of `topic` (write order) over all files, or None."""
+    for f in db_files(bag):
+        if f.suffix == ".mcap":
+            try:
+                r = bagio.McapFile(f).first_message(topic)
+            except (bagio.BagFormatError, OSError):
+                r = None
+            if r is not None:
+                return r
+            continue
+        con = _connect(f)
+        try:
+            r = con.execute("SELECT m.data FROM messages m JOIN topics t ON t.id=m.topic_id WHERE t.name=? ORDER BY m.id LIMIT 1", (topic,)).fetchone()
+        finally:
+            con.close()
+        if r:
+            return bytes(r[0])
+    return None

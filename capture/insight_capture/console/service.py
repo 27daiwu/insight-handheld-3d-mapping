@@ -16,8 +16,17 @@ from . import CONSOLE_VERSION
 from .jobs import DEFAULTS, PKG_PARENT, JobError, JobStore, cli_argv, validate_record
 from .events import EventLog, Watcher
 from .panel import build_panel, recovery_info
-from .sessions import (LOGS, SID_RE, Roots, console_dir, find_processes, focus_session, inspect_cache, list_sessions, proc_cmdline, public,
+from .sessions import (parse_utc, LOGS, SID_RE, Roots, console_dir, find_processes, focus_session, inspect_cache, list_sessions, proc_cmdline, public,
                        summarize)
+
+def utc_iso(ts: float) -> str:
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def dev_cam_waiting(snap: dict) -> bool:
+    return not (snap.get("discovery") or {}).get("found") or not snap.get("topics")
+
 
 DEPTH_NOTE = "已知现象 DEV-DEPTH-RATE：相机侧 Depth 实际约 13.1 Hz（标称 15 Hz），不是相机故障"
 
@@ -32,7 +41,7 @@ class ConsoleService:
         self.min_free = float((self.profile.get("thresholds") or {}).get("min_free_gb", 5.0))
         self._fw: dict = {"t": 0, "v": None}
         self._lock = threading.Lock()
-        self.started = time.time()
+        self.started = time.time()          # console start: only sessions that ended after this are "current" news; older ones are history
         (self.root / ".console").mkdir(parents=True, exist_ok=True)
         self.events = EventLog(self.root)
         self.watcher = None
@@ -58,7 +67,7 @@ class ConsoleService:
             if not isinstance(body["auto_quality"], bool):
                 raise JobError("auto_quality 必须是 true/false", "bad_request")
             cur["auto_quality"] = body["auto_quality"]
-            self.events.add("INFO", "quality", "自动质量检测 " + ("已开启：录制结束并交付后自动执行 inspect" if cur["auto_quality"] else "已关闭：跳过主动质量诊断（录制/交付/SHA256 不受影响）"))
+            self.events.add("INFO", "quality", "自动质量检测 " + ("已开启：录制结束后自动执行额外的质量诊断（inspect）" if cur["auto_quality"] else "已关闭：跳过额外主动诊断（交付所需的基础质量报告与 SHA256 校验照常生成）"))
         write_json(console_dir(self.root) / "settings.json", cur)
         return cur
 
@@ -113,6 +122,12 @@ class ConsoleService:
         cam["discovery"] = {"found": bool(disc.get("found")), "prefix": disc.get("prefix"), "core_ok": core_ok, "core_total": len(core), "core_state": core_state,
                             "missing": [r for r in core if r not in by_role or by_role[r]["level"] == "fail"],
                             "note": ("ROS 话题发现正常" if disc.get("found") else "未发现相机话题：检查相机电源/网线、ROS_DOMAIN_ID、ROS_LOCALHOST_ONLY")}
+        cs = (snap.get("camera") or {}).get("state")
+        if cs in ("silent", "absent") and cam["status"] != "disconnected":       # publishers listed but silent = cable pulled / power lost
+            cam.update(status="disconnected", connected=False, detail="相机无数据输出（拔出 / 断电 / 网络中断）" if cs == "silent" else "未发现相机发布者")
+        elif cs == "connecting" and cam["status"] == "connected":
+            cam.update(status="degraded", detail="相机正在连接，等待数据…")
+        cam["generation"] = snap.get("generation")
         cam.update(prefix=disc.get("prefix"), topics_ok=sum(1 for t in topics if t["level"] != "fail"), topics_total=len(topics),
                    missing_required=disc.get("missing_required") or [])
         try:
@@ -147,6 +162,25 @@ class ConsoleService:
                 "free_gb": st.get("free_gb"), "events": (st.get("events") or [])[-8:]}
 
     # -- state machine --------------------------------------------------------------------------
+    def acked(self) -> set:
+        return set((read_json(console_dir(self.root) / "ack.json", {}) or {}).get("sessions", []))
+
+    def is_current(self, sess: dict | None) -> bool:
+        """Is this session news for the operator (as opposed to history)? Live sessions always; finished ones only if they ended while this
+        console was running (or a supervisor vanished within the last 10 min) and were not acknowledged. A console restart therefore
+        never re-announces an old FAILED session."""
+        if not sess:
+            return False
+        if sess["state"] in ("RECORDING", "FINALIZING"):
+            return True
+        if sess["id"] in self.acked() or sess.get("read_only"):
+            return False
+        end = parse_utc(sess.get("ended_utc"))
+        if end is not None:
+            return end >= self.started - 1
+        seen = parse_utc(sess.get("last_seen_utc"))
+        return sess.get("record_status") == "interrupted" and seen is not None and time.time() - seen < 600
+
     def state(self) -> dict:
         snap = self.node.snapshot()
         sess = focus_session(self.roots)
@@ -164,15 +198,18 @@ class ConsoleService:
             state, detail = "FINALIZING", "录制已结束，正在生成交付文件 / 校验…" if sess["record_status"] == "complete" else "Recorder 正在收尾…"
         else:
             lf = self._launch_failure(sess)
+            cur = self.is_current(sess)
             if lf:
                 state, detail = "FAILED", lf
-            elif sess and sess["state"] == "FAILED":
+            elif cur and sess["state"] == "FAILED":
                 state, detail = "FAILED", "；".join(sess["failure_reasons"][:2])
-            elif sess and sess["state"] == "COMPLETE":
+            elif cur and sess["state"] == "COMPLETE":
                 state, detail = "COMPLETE", f"会话 {sess['id']} 已完成并交付"
+            elif dev_cam_waiting(snap):
+                detail = "空闲 · 等待相机连接"
         dev = self.device(snap, sess)
         return {"now": utc_now(), "version": CONSOLE_VERSION, "state": state, "state_detail": detail, "job": job, "device": dev,
-                "preview": snap.get("preview"), "recording": recording, "session": public(sess) if sess else None,
+                "preview": snap.get("preview"), "recording": recording, "session": public(sess) if sess else None, "session_current": self.is_current(sess),
                 "last_preflight": read_json(console_dir(self.root) / "last_preflight.json", None),
                 "launch_failure": self._launch_failure(sess), "defaults": DEFAULTS, "settings": self.settings(), "root": str(self.root),
                 "history_roots": [str(h) for h in self.roots.history], "pid": os.getpid()}
@@ -187,6 +224,8 @@ class ConsoleService:
                 return None
             if j["status"] == "ok" or j["id"] <= ack:
                 return None
+            if (j.get("started") or "") < utc_iso(self.started):
+                return None                                           # failed before this console started: history
             if sess and (sess.get("started_utc") or "") > (j.get("started") or ""):
                 return None
             tail = (j.get("output_tail") or "").strip().splitlines()
@@ -248,6 +287,7 @@ class ConsoleService:
         free = sysinfo.disk_info(self.root)["free_gb"]
         if free < self.min_free * 2:
             raise JobError(f"磁盘剩余 {free:.1f} GB，低于安全下限 {self.min_free * 2:.0f} GB，拒绝开始录制", "low_disk", 409)
+        self.ack({})                                              # a new recording supersedes the previous result
         j = self.jobs.launch("record", argv_kw={"params": p}, params=p, timeout_s=180, label=f"insight-capture record --name {p['name']} --duration {p['duration_s']:g}")
         return self.jobs.public(j)
 
@@ -302,7 +342,15 @@ class ConsoleService:
         return {"ok": True, "opened": str(sdir)}
 
     def ack(self, body: dict) -> dict:
+        """Dismiss the current FAILED/COMPLETE news (header returns to IDLE). History stays untouched."""
+        cur = read_json(console_dir(self.root) / "ack.json", {}) or {}
+        sessions = list(cur.get("sessions", []))
+        sid = (body or {}).get("session")
+        if not sid:
+            sess = focus_session(self.roots)
+            sid = sess["id"] if sess and sess["state"] not in ("RECORDING", "FINALIZING") else None
+        if sid and sid not in sessions:
+            sessions.append(sid)
         js = [j for j in self.jobs.list(10) if j["kind"] == "record"]
-        if js:
-            write_json(console_dir(self.root) / "ack.json", {"job_id": js[0]["id"], "at": utc_now()})
+        write_json(console_dir(self.root) / "ack.json", {"job_id": js[0]["id"] if js else cur.get("job_id", ""), "sessions": sessions[-100:], "at": utc_now()})
         return {"ok": True}

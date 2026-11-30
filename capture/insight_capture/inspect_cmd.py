@@ -80,7 +80,7 @@ def inspect(args) -> int:
     if sdir is None:
         print("no session found", file=sys.stderr)
         return 2
-    if not (sdir / BAG).exists() and list(sdir.glob("*.db3")):
+    if not (sdir / BAG).exists() and bagdb.db_files(sdir):
         bag, sdir_is_bag = sdir, True
     else:
         bag, sdir_is_bag = sdir / BAG, False
@@ -92,7 +92,7 @@ def inspect(args) -> int:
     rep.add({"complete": "PASS", "recording": "INFO"}.get(state, "WARN"), "state", f"Session {sdir.name}: {state}", why)
 
     if not bag.exists() or not bagdb.db_files(bag):
-        rep.add("FAIL", "bag", "No rosbag2 db3 files found", str(bag))
+        rep.add("FAIL", "bag", "No rosbag2 storage files (*.db3 / *.mcap) found", str(bag))
         return _out(args, rep)
 
     has_meta = (bag / "metadata.yaml").exists()
@@ -222,7 +222,8 @@ def inspect(args) -> int:
 
 def _repair(sdir: Path, bag: Path, state: str, rep: Report, bare: bool):
     if not (bag / "metadata.yaml").exists():
-        rc, out = sysinfo.run(["ros2", "bag", "reindex", "-s", "sqlite3", str(bag)], 120)
+        sid = "mcap" if any(f.suffix == ".mcap" for f in bagdb.db_files(bag)) else "sqlite3"
+        rc, out = sysinfo.run(["ros2", "bag", "reindex", "-s", sid, str(bag)], 120)
         rep.add("PASS" if rc == 0 else "FAIL", "repair_reindex", "ros2 bag reindex " + ("ok" if rc == 0 else "FAILED"),
                 out[-300:] if rc else "metadata.yaml regenerated")
     if not bare and state in ("interrupted",) and (bag / "metadata.yaml").exists():

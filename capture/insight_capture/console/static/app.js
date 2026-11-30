@@ -137,13 +137,20 @@
   }
 
   /* ------------------------------------------------------------ state loop */
-  const stateTick = loop(1000, 5000, async () => {
-    let r;
-    try { r = await api("/api/console/state", { timeout: 4000 }); } catch (e) { lastBackendErr = netMsg(e); setBackend(false, lastBackendErr); return false; }
-    if (!r.ok || !r.data) { setBackend(false, errText(r)); return false; }
-    setBackend(true);
-    S = r.data; renderState(); return true;
-  });
+  let stateBusy = false;
+  async function fetchState() {
+    if (stateBusy) return true;
+    stateBusy = true;
+    try {
+      let r;
+      try { r = await api("/api/console/state", { timeout: 4000 }); } catch (e) { lastBackendErr = netMsg(e); setBackend(false, lastBackendErr); return false; }
+      if (!r.ok || !r.data) { setBackend(false, errText(r)); return false; }
+      setBackend(true);
+      S = r.data; renderState(); return true;
+    } finally { stateBusy = false; }
+  }
+  const stateTick = loop(1000, 5000, fetchState);
+  const kick = () => { fetchState(); setTimeout(fetchState, 400); setTimeout(fetchState, 1200); };      // state changes show up immediately after an action
   const sessTick = loop(5000, 15000, async () => {
     const r = await api("/api/console/sessions");
     if (!r.ok || !r.data) return false;
@@ -220,6 +227,7 @@
     try {
       const r = await api(path, { method: "POST", body, timeout: 20000 });
       if (!r.ok) { ulog("ERROR", `${label} 被拒绝: ${errText(r)}`); return null; }
+      kick();
       return r.data || {};
     } catch (e) { ulog("ERROR", `${label} 请求失败: ${netMsg(e)}`); return null; }
     finally { inflight--; updateButtons(); }
@@ -260,19 +268,23 @@
   function renderSession(d) {
     const s = d.session, box = $("#sessBox");
     const nodes = [];
+    const cur = !!d.session_current;
+    nodes.push(h("div", { class: "aux" }, cur ? "当前会话" : "最近会话（历史）"));
     if (!s) nodes.push(h("div", { class: "aux" }, "暂无会话"));
     else {
-      const stLv = { COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[s.state] || "mute";
-      nodes.push(h("div", { class: "row" }, h("span", { class: "nm", title: s.id }, s.name || s.id), h("span", { class: "tag " + tagCls[stLv] }, STATE_CN[s.state] || s.state)));
+      const stLv = cur ? ({ COMPLETE: "ok", FAILED: "fail", RECORDING: "rec", FINALIZING: "warn" }[s.state] || "mute") : "mute";
+      nodes.push(h("div", { class: "row" }, h("span", { class: "nm", title: s.id }, s.name || s.id), h("span", { class: "tag " + tagCls[stLv] }, (cur ? "" : "历史 · ") + (STATE_CN[s.state] || s.state))));
       nodes.push(h("div", { class: "row" },
         chip(s.delivery === "complete" ? "ok" : s.delivery === "running" || s.delivery === "pending" ? "info" : s.delivery === "none" ? "mute" : "fail", "交付 " + ({ complete: "完成", running: "进行中", pending: "等待", failed: "失败", missing: "缺失", none: "—" }[s.delivery] || s.delivery)),
         chip({ ok: "ok", failed: "fail", unverified: "warn", none: "mute" }[s.sha], "SHA256 " + ({ ok: "OK", failed: "FAIL", unverified: "未校验", none: "—" }[s.sha] || s.sha)),
         chip({ pass: "ok", warn: "warn", fail: "fail", none: "mute" }[s.quality], "质量 " + (s.quality === "none" ? "—" : s.quality.toUpperCase()))));
       if (s.state === "FAILED" && s.failure_reasons && s.failure_reasons.length) nodes.push(h("div", { class: "why" }, s.failure_reasons.slice(0, 3).join("；")));
     }
+    const needAck = cur && s && (s.state === "FAILED" || s.state === "COMPLETE");
     nodes.push(h("div", { class: "acts" }, h("button", { type: "button", class: "btn", onclick: () => openHistory() }, "历史会话"),
+      needAck ? h("button", { type: "button", class: "btn", title: "清除顶栏的失败/完成提示（不删除任何数据）", onclick: async () => { await post("/api/console/ack", { session: s.id }, "清除提示"); } }, "清除提示") : null,
       s ? h("button", { type: "button", class: "btn", onclick: () => openSession(s.id) }, "会话详情") : null));
-    const sg = sig([s, nodes.length]);
+    const sg = sig([s, cur, nodes.length]);
     if (box.dataset.sig !== sg) { box.dataset.sig = sg; box.replaceChildren(...nodes); }
   }
 
@@ -353,7 +365,6 @@
         if (pv === "none" || pv === "error") {            // placeholder JPEG = backend alive but no usable frame
           const w = whyNoFrame(role); v.cap.className = "cap stale"; v.cap.textContent = pv === "error" ? "渲染错误" : "无帧";
           overlay(role, w[0], w[1], w[2], w[3]); fails = 0; wait = 300;
-          const m = `${role} 无画面: ${w[1]}${w[2] ? " — " + w[2] : ""}`; ulogOnce("img_" + role, "WARN", m);
         } else if (pv === "paused") { overlay(role, "mute", "预览已暂停", ""); wait = 800; }
         else {
           const blob = await r.blob(); const u = URL.createObjectURL(blob), old = v.img.src; v.img.src = u; if (old && old.startsWith("blob:")) URL.revokeObjectURL(old);
@@ -362,7 +373,7 @@
           v.cap.className = isFinite(age) && age > 1.5 ? "cap stale" : "cap";
           setAspect(role, i.width, i.height);
           v.cap.textContent = `${i.width || "?"}×${i.height || "?"} · ${isFinite(age) ? age.toFixed(2) : "–"} s` + (role === "depth" && i.range_raw_counts ? ` · ${i.range_raw_counts[0]}…${i.range_raw_counts[1]}` : "");
-          if (onceMsg.get("img_" + role)) ulogOnce("img_" + role, "INFO", `${role} 画面已恢复`), onceMsg.delete("img_" + role);
+          if (onceMsg.get("img_" + role)) { ulog("INFO", `${role} 图像请求已恢复`); onceMsg.delete("img_" + role); }
           fails = 0; wait = Math.max(30, 1000 / previewHz - (performance.now() - t0));
         }
       } catch (e) {
@@ -371,7 +382,7 @@
         v.cap.className = "cap err"; v.cap.textContent = "获取失败";
         const w = backendOk === false ? whyNoFrame(role) : ["err", "图像获取失败", reason];
         overlay(role, w[0], w[1], w[2], w[3]);
-        ulogOnce("img_" + role, "ERROR", `${role} 图像获取失败: ${reason}`);
+        if (backendOk !== false) ulogOnce("img_" + role, "ERROR", `${role} 图像获取失败: ${reason}`);
         wait = Math.min(5000, 500 * Math.pow(2, Math.min(fails, 4)));
       } finally { clearTimeout(to); }
       setTimeout(go, wait);

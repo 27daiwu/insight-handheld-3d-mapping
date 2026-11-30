@@ -61,9 +61,9 @@
       <h2>数据质量检测</h2>
       <div class="swrow">
         <span>自动质量检测</span>
-        <button id="swQuality" type="button" class="switch" role="switch" aria-checked="true" title="录制结束后自动执行 inspect（独立输出目录，不修改会话目录）"><i></i><b>ON</b></button>
+        <button id="swQuality" type="button" class="switch" role="switch" aria-checked="true" title="额外的质量诊断（inspect，独立输出目录，不修改会话目录）；基础质量报告与 SHA256 不受影响"><i></i><b>ON</b></button>
       </div>
-      <div class="aux">ON：录制结束后自动检查，结果写入日志；OFF：跳过主动诊断。录制、保存、交付与 SHA256 不受影响。</div>
+      <div class="aux">ON：录制结束后额外运行一次质量诊断，结果写入日志。OFF：跳过这次额外诊断；交付所需的基础质量报告和 SHA256 校验仍自动生成。</div>
       <div id="sessBox" class="sess"></div>
     </section>
   </aside>

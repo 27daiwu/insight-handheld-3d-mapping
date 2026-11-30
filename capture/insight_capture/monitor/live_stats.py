@@ -23,6 +23,7 @@ class TopicLive:
         self.bytes = 0
         self.last_wall_ns: int | None = None
         self.first_mono_ns: int | None = None
+        self.last_mono_ns: int | None = None
 
     def push(self, recv_mono_ns: int, stamp_ns: int | None, nbytes: int, wall_ns: int | None = None) -> None:
         with self._lock:
@@ -30,6 +31,7 @@ class TopicLive:
             self.count += 1
             self.bytes += nbytes
             self.last_wall_ns = wall_ns if wall_ns is not None else time.time_ns()
+            self.last_mono_ns = recv_mono_ns
             if self.first_mono_ns is None:
                 self.first_mono_ns = recv_mono_ns
 
@@ -76,10 +78,14 @@ class TopicLive:
 class LatestSlot:
     """Bounded 'queue' of size 1 for preview frames: a new frame replaces the old one (latest frame wins, nothing accumulates)."""
 
-    def __init__(self):
+    def __init__(self, seq_start: int = 0, max_age_s: float | None = None):
+        # seq_start: a slot re-created after a camera re-plug continues the sequence numbers, so a (role, seq) render cache keyed on the
+        # old slot can never serve a stale JPEG for the new camera.
         self._lock = threading.Lock()
         self._item = None
-        self.seq = 0
+        self.seq = seq_start
+        self.max_age_s = max_age_s        # a frame older than this is not served any more (frozen picture of an unplugged camera)
+        self._put_mono = 0
         self.dropped = 0          # frames overwritten before anybody rendered them
 
     def put(self, data: bytes, wall_ns: int, stamp_ns: int | None) -> None:
@@ -87,12 +93,15 @@ class LatestSlot:
             if self._item is not None and not self._item[3]:
                 self.dropped += 1
             self.seq += 1
+            self._put_mono = time.monotonic_ns()
             self._item = (self.seq, data, wall_ns, False, stamp_ns)
 
     def get(self):
         """-> (seq, data, wall_ns, stamp_ns) or None; marks the frame as consumed."""
         with self._lock:
             if self._item is None:
+                return None
+            if self.max_age_s is not None and time.monotonic_ns() - self._put_mono > self.max_age_s * NS:
                 return None
             seq, data, wall, _c, stamp = self._item
             self._item = (seq, data, wall, True, stamp)
