@@ -1,0 +1,14 @@
+# Direct runtime dependencies of the reconstruction console + pipeline (state of the working environment, Ubuntu 22.04 / Python 3.10).
+# The venv is created with --system-site-packages: lines tagged "# sys:<module>" are NOT installed by pip when that module is already
+# importable (apt python3-numpy/scipy/opencv/psutil/yaml are used as they are; pip copies would shadow them and break the numpy 1.21 ABI).
+# Never upgrade numpy to 2.x.  Optional (not required): matplotlib>=3.5 Pillow>=9 (figures/tools), pytest (tests).
+numpy>=1.21,<2                     # sys:numpy   (working env: 1.21.5, apt)
+scipy>=1.8                         # sys:scipy   (1.8.0, apt)
+opencv-python-headless>=4.5,<4.11  # sys:cv2     (4.5.4, apt python3-opencv)
+psutil>=5.9                        # sys:psutil  (5.9.0, apt)
+PyYAML>=5.4                        # sys:yaml    (5.4.1, apt)
+open3d==0.20.0                     # CUDA build, pip
+flask==3.1.3                       # pulls Werkzeug 3.1.x, Jinja2, itsdangerous, click, blinker
+jsonschema==4.26.0                 # session manifest validation
+mcap==1.6.0
+mcap-ros2-support==0.6.0

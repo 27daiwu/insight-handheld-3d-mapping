@@ -1,0 +1,99 @@
+# P1.6 SIMPLE-plan reference file (tape measure + laser distance meter + printed A4/A3 marker sheets, <= 30 min).
+# Copy to <run_dir>/reference.yaml (or anywhere), fill in YOUR READINGS, then:
+#     python -m insight_mapping.p15.absacc check-reference reference.yaml
+#     python -m insight_mapping.p15.absacc evaluate-run <run_dir> --reference reference.yaml
+# The same fields exist as CSV columns (config/p16_record_form.csv, imported with `absacc retro-import`).
+# Procedure, naming, claims:  docs/P16_CAPTURE_SIMPLE.md   (numbers/thresholds of the full protocol: docs/P16_CAPTURE_FULL.md)
+#
+# RULES (enforced by the tool; identical to the full protocol - see docs/P15_ABSOLUTE_ACCURACY.md)
+#  * Only MEASURED values.  "about 3 m", "~3", "大概/约/左右", nominal/catalogue sizes, "standard door" -> grade D -> REJECTED.
+#  * Every item needs a 1-sigma uncertainty `u` (metres) that YOU state (instrument + how the end points were placed).  No u -> rejected.
+#  * grade A: laser distance meter / steel tape, u <= 0.3 % of value (or <= 2 mm);  grade B: any tape/ruler, u <= 1 % of value.  The tool re-derives the grade; write A or B.
+#  * `measurement_id` (or the console measurement LABEL equal to the item id, e.g. label "B03") ties the item to the two points you picked in the web console.
+#    Pick on the ORIGINAL geometry (console badge "精确(原始网格)", pick_source=original_mesh) - LOD picks are flagged and down-weighted.
+#  * Do NOT write the map's own number into `value`.  Measure the real room first, then pick in the console.
+#  * If the scene changed between capture and measurement: do not measure (or mark the item `scene_unchanged: false` -> rejected).
+dataset_id: 20261130_120506_room_loop     # session / dataset id (directory name of the session)
+created: "2026-12-01T10:00:00+08:00"      # ISO time of the measurement session
+operator: "name"
+scene: "room name / what was placed where; markers M01..M04 on the floor, positions sketched in the station list (docs/P16_CAPTURE_SIMPLE.md)"
+instruments:
+  - {name: "Bosch GLM 50-27 CG laser distance meter", serial: "XXXX", u_spec_mm: 1.5}
+  - {name: "Stanley 5 m tape measure",                 serial: "-",    u_spec_mm: 3.0}
+printed_sheets:                            # steel-ruler measurement of each printed sheet's black outer square (4 edges x 2, mean), see absacc marker-sheet
+  - {id: M01, dictionary: DICT_4X4_50, marker_id: 0, size_m: null, size_u_m: null,   # <- MEASURED black outer square (nominal is NOT enough)
+      instrument: "steel ruler", measured: "2026-12-01T09:50:00+08:00"}
+
+items:
+  # ---- baselines between marker centres / identifiable corners (naming B01..; label the console measurement with the SAME id) ----
+  - id: B01
+    type: distance_points
+    value: null                 # <- YOUR laser/tape reading (mean of 3), metres, e.g. 4.xxxx.  Blank = not measured = rejected.
+    u: null                     # <- your 1-sigma, metres (laser 1.5-2 mm + placing the beam on the cross centre ~1-2 mm), e.g. 0.0025
+    grade: A
+    instrument: "Bosch GLM 50-27 laser distance meter"
+    by: "name"
+    when: "2026-12-01T10:05:00+08:00"
+    scene_unchanged: true
+    notes: "M01 centre cross -> M02 centre cross, floor; 3 readings noted here; direction: along room length"
+  - id: B02
+    type: distance_points
+    value: null
+    u: null
+    grade: A
+    instrument: "Bosch GLM 50-27 laser distance meter"
+    by: "name"
+    when: "2026-12-01T10:08:00+08:00"
+    scene_unchanged: true
+    notes: "M02 -> M03, floor, perpendicular to B01 (second horizontal direction)"
+  - id: H01
+    type: distance_points
+    value: null
+    u: null
+    grade: A
+    instrument: "Bosch GLM 50-27 laser distance meter"
+    by: "name"
+    when: "2026-12-01T10:12:00+08:00"
+    scene_unchanged: true
+    notes: "VERTICAL baseline: floor marker M04 centre straight up to the ceiling point above it (laser on the floor, vertical, spirit level)"
+  - id: W01
+    type: distance_points
+    value: null
+    u: null
+    grade: A
+    instrument: "Bosch GLM 50-27 laser distance meter"
+    by: "name"
+    when: ""
+    scene_unchanged: true
+    notes: "wall to wall, laser perpendicular to the wall (spirit level / square); mark both laser spots with tape crosses; in the console pick the two crosses"
+  - id: W02
+    type: distance_points
+    value: null
+    u: null
+    grade: A
+    instrument: "Bosch GLM 50-27 laser distance meter"
+    by: "name"
+    when: ""
+    scene_unchanged: true
+    notes: "second wall pair, other direction"
+  # ---- tape-measured known object (grade B, e.g. table length edge-to-edge) ----
+  - id: K01
+    type: known_object
+    value: null
+    u: null
+    grade: B
+    instrument: "Stanley 5 m tape measure"
+    by: "name"
+    when: "2026-12-01T10:20:00+08:00"
+    scene_unchanged: true
+    notes: "white table, long edge outer edge to outer edge; pick the same two edge points in the console and label them K01"
+  - id: K02
+    type: known_object
+    value: null
+    u: null
+    grade: B
+    instrument: "Stanley 5 m tape measure"
+    by: "name"
+    when: ""
+    scene_unchanged: true
+    notes: "table short edge (<1 m: little information, optional)"
