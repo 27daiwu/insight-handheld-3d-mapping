@@ -27,7 +27,6 @@ BASE_FILE = MAPPING_ROOT / "config" / "mapping_console.yaml"
 USER_FILE = Path("~/.config/insight-mapping/console.yaml").expanduser()
 RESERVED_PORTS = {3080: "port 3080 belongs to another tool"}
 GPU_LOCKS = ("job", "stage", "none")
-LOG_LEVELS = ("debug", "info", "warn", "error")
 
 DEFAULTS = {
     "sessions_root": "~/motion_datasets/mapping/sessions",
@@ -35,8 +34,6 @@ DEFAULTS = {
     "host": "127.0.0.1",
     "port": 8765,
     "gpu_lock": "job",
-    "gpu_budget_mib": 0,            # 0 = automatic (free GPU memory minus reserve); applied through MAPPING_GPU_BUDGET_MIB if the server supports it
-    "log_level": "info",
     "keep_runs": 20,                # clean helper hint: keep the newest N runs per dataset
     "cache_max_age_days": 60,       # clean helper hint: caches of datasets unused for this long are candidates
     "start_timeout_s": 40,          # start.sh: wait this long for the API
@@ -145,7 +142,7 @@ class Settings:
 
 def _coerce(k: str, v, where: str):
     try:
-        if k in ("port", "gpu_budget_mib", "keep_runs", "cache_max_age_days", "start_timeout_s", "stop_timeout_s"):
+        if k in ("port", "keep_runs", "cache_max_age_days", "start_timeout_s", "stop_timeout_s"):
             if isinstance(v, bool): raise ValueError
             v = int(v)
             if v < 0 or (k == "port" and not 1 <= v <= 65535): raise ValueError
@@ -155,15 +152,12 @@ def _coerce(k: str, v, where: str):
         elif k == "gpu_lock":
             v = str(v).lower()
             if v not in GPU_LOCKS: raise ValueError
-        elif k == "log_level":
-            v = str(v).lower()
-            if v not in LOG_LEVELS: raise ValueError
         elif k == "extra_results":
             if v is None: v = {}
             if not isinstance(v, dict): raise ValueError
             v = {str(a): str(b) for a, b in v.items()}
     except (ValueError, TypeError):
-        hint = {"gpu_lock": "one of " + "/".join(GPU_LOCKS), "log_level": "one of " + "/".join(LOG_LEVELS), "port": "integer 1..65535",
+        hint = {"gpu_lock": "one of " + "/".join(GPU_LOCKS), "port": "integer 1..65535",
                 "extra_results": "mapping name: path"}.get(k, "a valid value")
         raise ConfigError(f"{where}: bad value for '{k}': {v!r} (expected {hint})")
     return v
@@ -220,7 +214,7 @@ def server_args(s: Settings) -> list[str]:
 
 def server_env(s: Settings) -> dict:
     """Extra environment for the server process (settings the server may read without new CLI flags)."""
-    return {"MAPPING_GPU_BUDGET_MIB": str(s.gpu_budget_mib), "MAPPING_LOG_LEVEL": s.log_level}
+    return {}
 
 
 def main(argv=None) -> int:

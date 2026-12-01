@@ -8,8 +8,6 @@ data_dir: work/console                              # 运行记录、缓存、�
 host: 127.0.0.1                                     # 无认证，请保持回环地址
 port: 8765
 gpu_lock: job                                       # job：整个任务持有 /tmp/p15_gpu.lock；stage：仅融合阶段；none：不加锁
-gpu_budget_mib: 0                                   # 【保留键，当前服务器不读取，无效】显存预算请在网页参数里设置（0 = 自动，上限 12000）
-log_level: info                                     # 【保留键，当前服务器不读取，无效】
 keep_runs: 20                                       # 清理脚本建议：每个数据集保留最近 N 个运行
 cache_max_age_days: 60                              # 清理脚本建议：超过天数未用的缓存可清理
 start_timeout_s: 40                                 # start.sh 等待 API 就绪的秒数

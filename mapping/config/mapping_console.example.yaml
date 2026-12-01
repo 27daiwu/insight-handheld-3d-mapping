@@ -7,8 +7,6 @@ data_dir: /data/mapping_console        # 运行记录/缓存/日志；需要足�
 port: 8800
 gpu_lock: job
 # 保留键（当前服务器不读取，设置无效；见 docs/P17_OPERATIONS.md §8）：
-# gpu_budget_mib: 12000
-# log_level: debug
 keep_runs: 10
 cache_max_age_days: 30
 

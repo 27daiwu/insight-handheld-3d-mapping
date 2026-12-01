@@ -10,7 +10,7 @@
                                             │ copy / sync
                                             ▼
                                   [Mapping · RTX 4090 desktop]
-                                   RTAB-Map → Open3D → (nvblox later)
+                           摄取校验 → 轨迹 → CUDA TSDF 融合 → 网格后处理 → Web 控制台
 ```
 
 The **Session** is the only interface between the two halves. Capture produces
@@ -28,10 +28,9 @@ Sessions; mapping consumes them. Neither reads the other's code or private forma
 
 ### Mapping (`mapping/`, RTX 4090 desktop)
 - Validates a Session against the schema before processing.
-- Replays the bag into RTAB-Map (visual-inertial odometry from the camera is
-  recorded and can be used as odometry prior).
-- Produces point cloud / mesh via Open3D.
-- Later: nvblox GPU TSDF/ESDF.
+- Reads the bag directly (SQLite3/MCAP), estimates the trajectory from the camera's VIO rotation + visual translation + loop closures,
+  fuses depth with a weighted CUDA TSDF (monolithic or block-wise) and exports point cloud / mesh (see `mapping/docs/PIPELINE.md`).
+- Serves a local web console (jobs, 3-D viewer, measurement, export).
 - Writes outputs outside the Session's `bag/` (never mutate raw data).
 
 ### Protocol (main)

@@ -1,5 +1,8 @@
 # Data Contract — Session
 
+> **状态说明（v1.0.0）**：本文件是 Phase 0 的协议草案。采集端实测并实际使用的规范见 `capture/DATA_CONTRACT.md`（v0.4，manifest `schema_version: 0.3-draft`，含交付物 `quality_report.json`、`SHA256SUMS`、`delivery.json`、`contract/`）。
+> 两者存在差异（如目录命名、`integrity`/`calibration` 字段），`schemas/session_manifest.schema.json` 尚未与实测 manifest 对齐，`tools/validate_manifest.py` 对真实会话会报告不符。统一协议是 P2 之前需要在 `main` 完成的事项。计算端通过 `mapping/config/topic_map*.yaml` 与名称匹配读取真实会话。
+
 Contract version: **1.0.0-draft** (`schema_version` field in manifest).
 Maintained on `main` only. Capture and mapping MUST NOT define their own formats.
 Machine-readable definition: `schemas/session_manifest.schema.json`.

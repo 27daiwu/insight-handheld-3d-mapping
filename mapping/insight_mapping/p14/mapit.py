@@ -3,7 +3,7 @@
     python -m insight_mapping.p14.mapit <raw_session_dir> --out <out_dir> [--voxel 0.01] [--route fused|vio|p13]
                                         [--work <cache_dir>] [--no-loops] [--baseline]
 
-Pipeline (best configuration found in P1.4, see docs/P14_QUALITY_REPORT.md):
+Pipeline (best configuration found in P1.4):
   1. ingest   : SHA256 + read-only SQLite3/MCAP read, empty/decode-failure accounting, calibration/time checks,
                 extraction (cached in <work>, re-used when the raw SHA256SUMS digest is unchanged)
   2. trajectory: p14.traj — VIO (camera-stamped, jump-fixed) rotation + IR/depth visual translation + verified loop

@@ -37,8 +37,6 @@ YAML 优先用 PyYAML，缺失时用内置的最小解析器（顶层 `key: valu
 | `data_dir` | `work/console` | 全部可写数据 | `--data-dir` |
 | `host`、`port` | `127.0.0.1`、`8765` | 监听地址（非回环会警告：无认证） | `--host/--port` |
 | `gpu_lock` | `job` | `job`/`stage`/`none` | `--gpu-lock` |
-| `gpu_budget_mib` | `0` | 保留键 | 环境变量 `MAPPING_GPU_BUDGET_MIB`（**服务器未消费，无效**，见 §8） |
-| `log_level` | `info` | 保留键 | 环境变量 `MAPPING_LOG_LEVEL`（**服务器未消费，无效**） |
 | `keep_runs` | `20` | `mapping_clean.sh --keep-last`（不带数字）的默认 N | 仅脚本 |
 | `cache_max_age_days` | `60` | `--old-caches`（不带数字）的默认天数 | 仅脚本 |
 | `start_timeout_s` / `stop_timeout_s` | 40 / 20 | 等待就绪 / 优雅停止秒数 | 仅脚本 |
@@ -109,7 +107,6 @@ PID 文件陈旧（进程不存在或不是服务器）时自动忽略/清除。
 - 验收中观测到：服务器被 `kill -9` 后流水线子进程随管道关闭自行退出（无孤儿）；若将来出现孤儿，下一次启动按 run.json 里的 pid 清理。
 
 - 新增配置键：在 `p15/config.py` 的 `DEFAULTS`/`_coerce` 登记 → 在 `mapping_console.yaml` 写默认 → 需要传给服务器的在 `server_args()`（CLI 参数）或 `server_env()`（环境变量）里加。
-- `gpu_budget_mib`、`log_level` 是**保留键**（示例配置中已注释掉），目前只以环境变量 `MAPPING_GPU_BUDGET_MIB` / `MAPPING_LOG_LEVEL` 传出；服务器（`server.py`/`jobs.py`，P1.7 中归 M）读取它们之前这两个键不起作用（任务里的显存预算仍由网页参数 `gpu_budget_mib` 决定）。
 - 新增子命令：在 `scripts/mapping_ops.py` 加 `cmd_xxx` 与 `add_parser`，再写一行 bash 封装（`scripts/_common.sh` + `exec "$PY" "$OPS" xxx "$@"`）。
 - 服务器是 Flask 开发服务器（线程），仅限本机使用；不要暴露到网络。
 - `status.sh` 的缓存大小用 `du`，room 级缓存较多文件时需数秒（`--fast` 跳过）。

@@ -23,6 +23,8 @@ red(){ printf '\033[31m%s\033[0m\n' "$*" >&2; }; grn(){ printf '\033[32m%s\033[0
 if [ -z "${ROS_DISTRO:-}" ]; then
   if [ -f /opt/ros/humble/setup.bash ]; then set +u; source /opt/ros/humble/setup.bash; set -u; else red "找不到 /opt/ros/humble/setup.bash：请先安装 ROS 2 Humble"; exit 3; fi
 fi
+# 解释器：ROS 2 Humble 绑定的是系统 Python（3.10）；conda/venv 的 python3 排在 PATH 前面时会找不到 rclpy。可用 INSIGHT_PYTHON 覆盖。
+PY="${INSIGHT_PYTHON:-}"; [ -z "$PY" ] && { [ -x /usr/bin/python3 ] && PY=/usr/bin/python3 || PY=python3; }
 export ROS_DOMAIN_ID="${INSIGHT_ROS_DOMAIN_ID:-9}"
 export ROS_LOCALHOST_ONLY="${INSIGHT_ROS_LOCALHOST_ONLY:-0}"
 export INSIGHT_DATA_ROOT="${INSIGHT_DATA_ROOT:-$HOME/insight_data/sessions}"
@@ -34,7 +36,7 @@ fi
 mkdir -p "$INSIGHT_DATA_ROOT/.console" 2>/dev/null || { red "无法创建数据目录 $INSIGHT_DATA_ROOT"; exit 3; }
 PIDF="$INSIGHT_DATA_ROOT/.console/console.pid"; LOGF="$INSIGHT_DATA_ROOT/.console/console.log"
 
-health(){ python3 - "$URL" <<'E'
+health(){ "$PY" - "$URL" <<'E'
 import json,sys,urllib.request
 try:
     op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -42,7 +44,7 @@ try:
 except Exception: print("none")
 E
 }
-port_busy(){ python3 - "$PORT" <<'E'
+port_busy(){ "$PY" - "$PORT" <<'E'
 import socket,sys
 s=socket.socket(); s.settimeout(1)
 try: s.connect(("127.0.0.1",int(sys.argv[1]))); print(1)
@@ -74,8 +76,8 @@ esac
 # ---- 依赖检查
 bad=0
 command -v ros2 >/dev/null 2>&1 || { red "缺少 ros2 命令"; bad=1; }
-python3 - <<'E' || bad=1
-import importlib,sys
+"$PY" - <<'E' || bad=1
+import importlib.util,sys
 miss=[m for m in ("rclpy","yaml","cv2","numpy","sqlite3") if importlib.util.find_spec(m) is None]
 if miss: print("缺少 Python 依赖: "+", ".join(miss),file=sys.stderr); sys.exit(1)
 E
@@ -107,7 +109,7 @@ run_loop(){
   echo $BASHPID > "$PIDF.loop"; STOP=0; CH=""; crashes=0; t0=$(date +%s)
   trap 'STOP=1; [ -n "$CH" ] && kill -TERM "$CH" 2>/dev/null' INT TERM HUP
   while [ "$STOP" = 0 ]; do
-    python3 -m insight_capture "${ARGS[@]}" & CH=$!; echo "$CH" > "$PIDF"
+    "$PY" -m insight_capture "${ARGS[@]}" & CH=$!; echo "$CH" > "$PIDF"
     wait "$CH"; rc=$?
     while kill -0 "$CH" 2>/dev/null; do wait "$CH" 2>/dev/null; sleep 0.1; done      # 被信号打断的 wait：等控制台真正退出
     [ "$STOP" = 1 ] && break

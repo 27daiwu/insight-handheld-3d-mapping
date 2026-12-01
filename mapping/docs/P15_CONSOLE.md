@@ -327,6 +327,6 @@ header：
 
 ### 13.1 程序化接口（P1.7）
 
-* `GET /api/app` → `{name:"insight-mapping-console", version, baseline:"V0.1", api_version:"1.7", capabilities[], paths:{data_dir, sessions_root}, ui:{tokens_url:"/api/ui/tokens", contract_version:"1.0", embed:{query:"embed=1", …}}, gpu_peak_definition}`。`version` 来自 `mapping/VERSION`（`0.1.x`，基线标签 V0.1；发布时改这一个文件）。采集端用它做版本/路径/能力探测（`capabilities` 只增不减）。
+* `GET /api/app` → `{name:"insight-mapping-console", version, baseline:"v1.0.0", api_version:"1.7", capabilities[], paths:{data_dir, sessions_root}, ui:{tokens_url:"/api/ui/tokens", contract_version:"1.0", embed:{query:"embed=1", …}}, gpu_peak_definition}`。`version` 来自 `mapping/VERSION`（`0.1.x`，基线标签 V0.1；发布时改这一个文件）。采集端用它做版本/路径/能力探测（`capabilities` 只增不减）。
 * `GET /api/ui/tokens` → 从 `web/theme.css` 的 `:root` 解析出的设计令牌 JSON：`tokens`（`{"--accent": "#45b3ff", …}`，当前 49 个）、`groups`（surface/text/accent/state/domain/spacing/radius/type/elevation/motion）、`css`（可直接注入 `<style>` 的 `:root{…}`）、`sha256`（前 16 位，用于缓存失效）、`contract_version`（令牌改名/删除时递增；新增不递增）。采集端不必复制 CSS：启动时取一次并注入即可。
 * **嵌入约定**：控制台读取查询参数 `?embed=1`：隐藏顶栏（`<html class="embed">`，`#topbar{display:none}`，左右面板上移到 8 px），其余功能不变；采集端用 `<iframe src="http://127.0.0.1:8765/?embed=1">` 内嵌。实现仅在 `web/index.html`（一段内联脚本 + 一条样式），不影响 JS 代码。

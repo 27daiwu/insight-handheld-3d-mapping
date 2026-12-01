@@ -1,6 +1,6 @@
 # P1.5 大场景融合：分块 TSDF 与显存预算
 
-模块：`insight_mapping/p15/blocktsdf.py`（融合）、`budget.py`（显存模型 / 规划）、`bt_*.py`（辅助：帧缓存 `bt_frames`、网格缝合 `bt_mesh`、流式写盘 `bt_io`、NVML 计量 `bt_gpu`、实测脚本 `bt_membench`、验证工具 `bt_validate`、合成场景 `bt_synth`）。
+模块：`insight_mapping/p15/blocktsdf.py`（融合）、`budget.py`（显存模型 / 规划）、`bt_*.py`（辅助：帧缓存 `bt_frames`、网格缝合 `bt_mesh`、流式写盘 `bt_io`、NVML 计量 `bt_gpu`、实测脚本 `bt_membench`）。
 P1.4 的 `p14/tsdf.py` 保持不变并被直接复用（`WeightedTSDF`、`weight_map`、`trunc_map`、`depth_colour`、`fill_missing_colour`）。
 
 ## 1. 要解决的问题

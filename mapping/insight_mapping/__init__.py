@@ -2,4 +2,4 @@
 
 Consumes Sessions defined in docs/DATA_CONTRACT.md. Never talks to the camera.
 """
-__version__ = "0.1.0"
+__version__ = "1.0.0"

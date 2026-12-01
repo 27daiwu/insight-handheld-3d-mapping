@@ -75,7 +75,7 @@ class _RegionVBG:
             # cuBLAS picks a different sgemm kernel below ~5.5e4 columns (= 110 blocks); the projected voxel depths then differ in the
             # last bit between a small and a large call.  Padding every call to >= o.pad blocks (repeating blocks; the repeated
             # voxels receive the same update from the same old value, i.e. idempotent) keeps every call on the large-N kernel,
-            # so a voxel gets the same value in every unit and in the monolithic grid (verified in bt_validate / tests).
+            # so a voxel gets the same value in every unit and in the monolithic grid (verified against the monolithic path).
             parts = [p if len(p) >= o.pad else p[np.arange(o.pad) % len(p)] for p in parts]
         o._pieces = [o3c.Tensor(np.ascontiguousarray(p, np.int32), device=o.dev) for p in parts]
         return o._pieces[0]

@@ -4,7 +4,7 @@
 ``GET /api/ui/tokens``  -> design tokens parsed from ``web/theme.css`` (``:root`` custom properties) as JSON
 ``normalize_accuracy``  -> {level, statement, grade_text, evidence, n_items, items[], warnings[]} (+ every original ``absacc.evaluate_run`` field)
 
-``mapping/VERSION`` holds the product version (0.1.x; baseline tag V0.1).  Documented in docs/P15_CONSOLE.md ("与采集端 UI 对齐").
+``mapping/VERSION`` holds the product version (1.0.x; baseline tag v1.0.0).  Documented in docs/P15_CONSOLE.md ("与采集端 UI 对齐").
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 API_VERSION = "1.7"
 UI_CONTRACT_VERSION = "1.0"        # bump when a token is renamed/removed (adding tokens keeps the number)
 NAME = "insight-mapping-console"
-BASELINE = "V0.1"
+BASELINE = "v1.0.0"
 
 CAPABILITIES = [
     "datasets", "jobs", "job_phases:core+post", "reconstruction_modes:fast|standard|fine", "fusion_path", "fusion_attempts",
