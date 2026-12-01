@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Not synced to git (kept locally only): reports / analysis / results, tests and test config, experiment & probe tools
+/reports/
+/tests/
+/TEST_REPORT.md
+/pytest.ini
+/tools/acceptance_ab.py
+/tools/kill_experiment.py
+/tools/hotplug_probe.py
+/tools/console_stub.py
+/tools/netns_lab.py
+/tools/netns_record_lab.py
