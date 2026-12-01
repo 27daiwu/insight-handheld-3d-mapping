@@ -29,9 +29,9 @@ DEFAULT_EXPECT = {"imu": 400, "rgb": 30, "stereo_left": 30, "stereo_right": 30, 
 DEFAULTS = {"name": "ws", "duration_s": 305,
             "advanced": {"probe_seconds": 5, "include_extra": True, "expect": DEFAULT_EXPECT}}
 TIMEOUTS = {"preflight": 90, "preflight_full": 150, "record": 180, "stop": 150, "deliver": 7200, "verify": 7200, "inspect": 3600,
-            "repair": 600, "open": 25}
+            "repair": 600, "open": 25, "export": 14400}
 RECORDING_FORBIDDEN = {"preflight", "deliver", "verify", "inspect", "repair"}       # heavy / ROS-probing work never competes with a recording
-FINAL_STATUS = ("ok", "warn", "fail", "error", "timeout")
+FINAL_STATUS = ("ok", "warn", "fail", "error", "timeout", "cancelled")
 
 
 class JobError(Exception):
@@ -53,8 +53,8 @@ def validate_record(body: dict) -> dict:
         dur = float(body.get("duration_s", DEFAULTS["duration_s"]))
     except (TypeError, ValueError):
         raise JobError("duration_s 必须是数字", "bad_duration")
-    if not (5 <= dur <= 14400):
-        raise JobError("录制时长必须在 5–14400 秒之间", "bad_duration")
+    if not (dur == 0 or 5 <= dur <= 14400):
+        raise JobError("录制时长必须是 0（手动停止）或 5–14400 秒", "bad_duration")
     adv = body.get("advanced") or {}
     try:
         probe = float(adv.get("probe_seconds", DEFAULTS["advanced"]["probe_seconds"]))
@@ -83,7 +83,7 @@ def cli_argv(root: Path, kind: str, **kw) -> list[str]:
         return base + ["preflight", "--json", "--probe-seconds", "5", "--clock-seconds", "35" if kw.get("full") else "0"]
     if kind == "record":
         v = kw["params"]
-        a = base + ["record", "--name", v["name"], "--duration", f"{v['duration_s']:g}", "--probe-seconds", f"{v['probe_seconds']:g}"]
+        a = base + ["record", "--name", v["name"]] + (["--duration", f"{v['duration_s']:g}"] if v["duration_s"] > 0 else []) + ["--probe-seconds", f"{v['probe_seconds']:g}"]
         if v["include_extra"]:
             a.append("--include-extra")
         for k, hz in v["expect"].items():
@@ -101,6 +101,8 @@ def cli_argv(root: Path, kind: str, **kw) -> list[str]:
         return base + ["inspect", kw["session_path"], "--repair", "--json", "--diagnose-out", kw["diagnose_out"]]
     if kind == "open":
         return base + ["open", kw["session_path"]]
+    if kind == "export":
+        return base + ["export", kw["session_path"], "--mode", kw["mode"], "--out-dir", kw["out_dir"], "--export-id", kw["export_id"], "--json"]
     raise JobError(f"unknown job kind {kind}", "bad_kind", 500)
 
 
@@ -113,6 +115,8 @@ def map_status(kind: str, rc: int | None, timed_out: bool) -> str:
         return {0: "ok", 1: "warn", 2: "fail"}.get(rc, "error")      # exit 1 = WARN, NOT a failure
     if kind == "verify":
         return "ok" if rc == 0 else "fail"
+    if kind == "export":
+        return "ok" if rc == 0 else ("cancelled" if rc in (130, -15) else "fail")
     if kind == "deliver":
         return "ok" if rc == 0 else ("warn" if rc == 1 else "fail")  # 1 = delivered but quality fail/warn handled by the report
     return "ok" if rc == 0 else "fail"
@@ -284,8 +288,8 @@ class JobStore:
         lock_fd = os.open(self.cdir / "launch.lock", os.O_CREAT | os.O_RDWR, 0o644)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)              # serialises concurrent launch decisions (several tabs / console instances)
-            run = [j for j in self.running() if j["kind"] != "open"]
-            if exclusive and run and kind != "open":
+            run = [j for j in self.running() if j["kind"] not in ("open", "export")]       # exports never block (and are never blocked by) a recording
+            if exclusive and run and kind not in ("open", "export"):
                 r = run[0]
                 raise JobError(f"另一个任务正在运行: {r['kind']} ({r['id']})", "busy", 409)
             if kind in RECORDING_FORBIDDEN and active_session(self.root):

@@ -6,6 +6,7 @@
 <title>视觉建图控制台</title>
 <link rel="icon" href="data:,">
 <meta name="monitor-token" content="__TOKEN__">
+<link rel="stylesheet" href="/insight-ui.css">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -44,7 +45,7 @@
       <h2>录制控制</h2>
       <form id="recForm" autocomplete="off" onsubmit="return false">
         <label class="fld"><span>会话名称</span><input id="inName" type="text" maxlength="40" spellcheck="false"></label>
-        <label class="fld"><span>录制时长（秒）</span><input id="inDur" type="number" min="5" max="14400" step="1" inputmode="numeric"></label>
+        <label class="fld"><span title="0 = 手动停止（点「停止录制」结束）">录制时长（秒）</span><input id="inDur" type="number" min="0" max="14400" step="1" inputmode="numeric"></label>
         <div id="formHint" class="aux hint" aria-live="polite"></div>
         <div class="btnrow">
           <button id="bStart" type="button" class="btn primary">开始录制</button>
@@ -55,6 +56,7 @@
       <div id="liveBox" class="live" hidden>
         <div class="bar"><i id="liveBar"></i></div>
         <div id="liveTxt" class="num"></div>
+        <button id="bMark" type="button" class="btn" hidden title="事件标记（快捷键 M）：记录此刻的主机时间与相机原始时间戳">事件标记 (M)</button>
       </div>
     </section>
 

@@ -166,3 +166,22 @@ Existing endpoints reused unchanged: `GET /api/frame/{rgb|stereo_left|stereo_rig
 `net_up`（网络接口恢复）→ `participant_ready`（DDS 参与者重建）→ `ros_discovery` → `first_valid` → `core_recovered` → `preview_recovered`，时间全部来自 monotonic 时钟。
 `device.net = {interfaces, participant_interfaces, net_restarts}`：在 DDS 参与者创建**之后**才出现（或换了 ifindex/IP）的网卡，Fast DDS 看不到，监控进程会在 ≤0.25 s 内检测到并重建参与者
 （相机正在出数据时不重建；容器/VPN 类接口忽略；冷却 3 s）。日志窗口逐阶段输出「相机恢复进度：…（+x s）」及「相机恢复完成」汇总。预览帧超过 2 s 不再提供（不会用旧画面冒充实时）。
+
+## 数据导出（V1.2）
+仅限状态为 COMPLETE 且已交付的录制（`session.actions.export == true`）。导出在独立后台进程中执行（`insight-capture export`，nice/ionice 低优先级），不阻塞 Web 服务；export 不计入「互斥任务」，既不阻止录制，也不受 Recorder 影响。
+* `POST /api/console/export {session, mode: "full"|"report"}` → `{ok, job}`；失败码：`not_complete` / `bad_mode` / `busy`（已有导出在运行）/ `low_disk`（剩余空间不足，导出后须保留 ≥5 GB）
+* `GET /api/console/exports?session=<id>` → `{exports:[{export_id, mode, phase: preparing|packing|finalizing|done|failed|cancelled, bytes_done, bytes_total, current, elapsed_s, error, file, size, sha256, sha256_file}]}`
+* `POST /api/console/export/cancel {export_id}`：终止导出进程，仅清理 `.part` 临时文件
+* `GET /api/console/export/download?name=<zip|zip.sha256>`：流式下载（1 MiB 分块），文件名严格白名单
+* 输出目录 `<root>/.console/exports/`（不在会话目录内）；文件名 `<session>_<mode>_<UTC时间>_<4位随机>.zip` + `.zip.sha256`，重复导出不会覆盖。
+* 包结构：`full` = 原始会话目录树（`bag/` 含 metadata.yaml、SHA256SUMS 及其列出的全部文件、delivery.json、contract/）+ `README.md`、`quality_report.html`、`export_manifest.json`、`SHA256SUMS.export`；
+  `report` = `quality_report.html/json`、`manifest.json`（已脱敏）、`export_manifest.json`、`DATA_CONTRACT.md`、话题配置、`README.md`、`SHA256SUMS`。ZIP 为无压缩 ZIP64。
+
+## P1.6 配套：事件标记 / 参考数据 / extras（V1.2）
+* **录制时长 0 = 手动停止**（`POST /api/console/record {duration_s: 0}`；不传 `--duration`，由「停止录制」结束；磁盘下限保护照常生效）。
+* `POST /api/console/marker {label?}`（仅 RECORDING）→ `extras/markers.jsonl` 追加一行：`seq, label, host_wall_ns, host_mono_ns, elapsed_s, camera{role:{stamp_ns(相机原始 header 时间戳，未改动), age_ms}}, vio_state`。界面：录制中出现「事件标记 (M)」按钮，快捷键 M。
+* `GET /api/console/session/<id>/reference` / `POST /api/console/reference {session, text}`：`extras/reference/reference.yaml`（+ `.sha256`，覆盖时旧版进 `history/`）；格式见 `insight_capture/reference.py`；CLI：`insight-capture reference <session> --template | --set FILE | --show | --verify`。录制进行中不可保存。
+* `extras/`：录制期间/之后追加的数据，**不在交付的 SHA256SUMS 内**，自带 `extras/SHA256SUMS`（`insight-capture extras <session> --verify`）。内容：`markers.jsonl`、`vio_status.jsonl`（每次变化 + 每 5 s，含主机时钟与 IMU header 时间戳）、`camera_status.jsonl`（supervisor 每 60 s 读相机只读 API：温度、HDR、深度模式、时间同步、相机-主机时钟差；**曝光：该固件的只读 API 无此项，如实标记 available=false**）、`reference/`、`derived/calibration.json`（CameraInfo K/D/R/P + /tf_static 全部边）、`derived/vio_status.json`（VIO 状态时间线）。
+* `device.vio = {state, count, since_s, last_msg_age_s, changes}`：VIO 状态字符串原样（TRACKING / TRACKING_STATIC 视为正常，其他状态记录 WARN，含义未经厂商确认）。vio_status 不计入相机话题数 / 连接判定。
+* 深度与左 IR 的关系：`config/depth_frame_relation.json` + DATA_CONTRACT `DEV-DEPTH-FRAME`；可复测：`python3 tools/depth_ir_relation.py <会话目录>`。
+* 共享样式：`/insight-ui.css`（设计令牌 + 组件），示例页 `/insight-ui.demo.html`。

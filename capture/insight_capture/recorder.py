@@ -298,6 +298,12 @@ def supervise(sdir: Path) -> int:
     state["child_pid"] = child.pid
     state["phase"] = "starting"          # -> "running" once the recorder printed "Recording..." and survived READY_S
     _event(sdir, state, "info", "started: " + " ".join(cmd))
+    sampler = None
+    try:                    # camera health samples (read-only web API) into extras/camera_status.jsonl: start / every 60 s / end; never affects the recording
+        from .camera_status import Sampler
+        sampler = Sampler(sdir).start()
+    except Exception as e:
+        _event(sdir, state, "warn", f"camera status sampler not started: {e!r}")
     write_json(sdir / STATE, state)
 
     t0 = time.monotonic()
@@ -355,6 +361,11 @@ def supervise(sdir: Path) -> int:
             child.kill(); child.wait()
             reason = (reason or "") + "+killed"
     rc = child.returncode
+    if sampler is not None:
+        try:
+            sampler.stop()
+        except Exception:
+            pass
     if rc not in (0, None) and reason in ("user_stop", "duration_reached", "completed"):
         # the recorder crashed while flushing/closing after a *requested* stop: do NOT report a clean "complete"
         reason, summary = classify_exit(rc, _log_tail(sdir / LOG))
@@ -380,6 +391,12 @@ def supervise(sdir: Path) -> int:
             am.unlink()
     except OSError:
         pass
+    if reason in ("user_stop", "duration_reached", "completed"):
+        try:    # calibration + VIO timeline extracted from the bag in a detached low-priority process (can take a while on a multi-GB bag; independent of delivery)
+            subprocess.Popen([sys.executable, "-m", "insight_capture", "_derive", str(sdir)], stdin=subprocess.DEVNULL, stdout=open(sdir / "extras_derive.out", "ab"),
+                             stderr=subprocess.STDOUT, start_new_session=True, cwd=str(Path(__file__).resolve().parent.parent), preexec_fn=lambda: os.nice(10))
+        except Exception as e:
+            _event(sdir, state, "warn", f"could not start derive process: {e!r}")
     if reason in ("user_stop", "duration_reached", "completed") and not os.environ.get("INSIGHT_NO_AUTO_DELIVER"):
         try:    # manifest + quality_report + SHA256SUMS in a detached process that waits for this supervisor to exit
             subprocess.Popen([sys.executable, "-m", "insight_capture", "_deliver", str(sdir)], stdin=subprocess.DEVNULL,

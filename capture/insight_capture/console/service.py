@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import os
+import re
+import signal
 import subprocess
 import sys
 import threading
 import time
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 from .. import camera_api, sysinfo
@@ -95,8 +99,11 @@ class ConsoleService:
 
     # -- device ------------------------------------------------------------------------------
     def device(self, snap: dict, sess: dict | None) -> dict:
+        vio = snap.get("vio") or {}
         topics = []
         for t in snap["topics"]:
+            if t["role"] == "vio_status":                          # shown separately (dev["vio"]); not part of the 10 camera topics / connection verdict
+                continue
             lvl, note = {"ok": "ok", "slow": "warn", "stale": "fail", "no_data": "fail", "invalid": "fail"}.get(t["status"], "warn"), None
             if t["role"] == "depth" and t["status"] == "slow":
                 hz = t.get("delivered_hz") or 0
@@ -142,7 +149,7 @@ class ConsoleService:
                                        "rmw": os.environ.get("RMW_IMPLEMENTATION") or "rmw_fastrtps_cpp (default)", "monitor_ok": not any("ROS unavailable" in e for e in errs),
                                        "monitor_errors": errs[-3:]},
                 "firmware": fw, "firmware_source": src, "disk": disk, "topics": topics,
-                "recovery": snap.get("recovery"), "net": (snap.get("graph") or {}).get("net")}
+                "recovery": snap.get("recovery"), "net": (snap.get("graph") or {}).get("net"), "vio": vio or None}
 
     # -- recording block -----------------------------------------------------------------------
     def recording(self, sess: dict | None) -> dict | None:
@@ -185,7 +192,7 @@ class ConsoleService:
     def state(self) -> dict:
         snap = self.node.snapshot()
         sess = focus_session(self.roots)
-        running = [j for j in self.jobs.running() if j["kind"] != "open"]
+        running = [j for j in self.jobs.running() if j["kind"] not in ("open", "export")]
         job = self.jobs.public(running[0]) if running else None
         recording = self.recording(sess)
         detail, state = "空闲", "IDLE"
@@ -249,7 +256,12 @@ class ConsoleService:
         for p in sorted(sdir.iterdir()):
             if p.is_file():
                 files.append({"name": p.name, "size": p.stat().st_size})
-        return {"summary": public(summ), "panel": build_panel(summ, sdir, self.root), "events": st.get("events", []), "files": files,
+        from .. import extras, markers, reference
+        ref = reference.read(sdir)
+        ex = {"markers": len(markers.read(sdir)), "reference": {"present": bool(ref.get("present")), "ok": ref.get("ok"), "sha256": ref.get("sha256")},
+              "checksums": extras.verify(sdir), "files": sorted(p.relative_to(extras.dir_of(sdir)).as_posix() for p in extras.dir_of(sdir).rglob("*") if p.is_file() and p.name not in (".lock",) and not p.name.endswith(".tmp"))
+              if extras.dir_of(sdir).is_dir() else []}
+        return {"summary": public(summ), "panel": build_panel(summ, sdir, self.root), "events": st.get("events", []), "files": files, "extras": ex,
                 "logs": [k for k, f in LOGS.items() if (sdir / f).exists()], "inspect": inspect_cache(self.root, sid), "recovery": recovery_info(summ, sdir)}
 
     def log_text(self, sid: str, name: str, tail: int) -> str:
@@ -266,6 +278,46 @@ class ConsoleService:
             f.seek(max(0, size - 400_000))
             data = f.read().decode("utf-8", errors="replace")
         return "\n".join(data.splitlines()[-tail:]) + "\n"
+
+    # -- event markers / reference measurements (P1.6) -------------------------------------------------
+    def marker(self, body: dict) -> dict:
+        from .. import markers
+        sess = focus_session(self.roots)
+        if not sess or sess["state"] != "RECORDING" or sess.get("read_only"):
+            raise JobError("当前没有进行中的录制，无法添加事件标记", "not_recording", 409)
+        sdir = Path(sess["path"])
+        snap = self.node.snapshot()
+        cam = getattr(self.node, "last_stamps", lambda: {})()
+        vio = (snap.get("vio") or {}).get("state")
+        el = (read_json(sdir / STATE, {}) or {}).get("elapsed_s")
+        rec = markers.add(sdir, (body or {}).get("label"), cam, vio, el)
+        ref = cam.get("imu") or next(iter(cam.values()), None)
+        self.events.add("INFO", "marker", f"事件标记 #{rec['seq']}「{rec['label']}」" + (f"（录制 {el:.1f} s，相机时间戳 {ref['stamp_ns']} ns）" if ref and el is not None else ""), sess["id"])
+        return {"ok": True, "marker": {k: rec[k] for k in ("seq", "label", "host_wall_ns", "elapsed_s", "camera", "vio_state")}}
+
+    def reference_get(self, sid: str) -> dict:
+        from .. import markers, reference
+        found = self.roots.find(sid)
+        if not found:
+            raise JobError("会话不存在", "not_found", 404)
+        sdir = found[0]
+        r = reference.read(sdir)
+        seqs = [m["seq"] for m in markers.read(sdir)]
+        return {"session": sid, "present": bool(r.get("present")), "text": r.get("text") or reference.template(sid, seqs), "is_template": not r.get("present"), "sha256": r.get("sha256"),
+                "ok": r.get("ok"), "errors": r.get("errors", []), "markers": seqs, "read_only": bool(found[1])}
+
+    def reference_save(self, body: dict) -> dict:
+        from .. import reference
+        sid, sdir, s = self._require_session(body, write=True)
+        if s["state"] == "RECORDING":
+            raise JobError("录制进行中，录制结束后再录入参考数据", "recording_in_progress", 409)
+        text = str((body or {}).get("text") or "")
+        errs, warns, _ = reference.validate(text, sid)
+        if errs:
+            raise JobError("；".join(errs), "invalid_reference", 400)
+        r = reference.save(sdir, text)
+        self.events.add("INFO", "reference", f"参考数据已保存（SHA256 {r['sha256'][:12]}…）" + (f"，{len(r['warnings'])} 条建议" if r["warnings"] else ""), sid)
+        return {"ok": True, **r}
 
     # -- actions ------------------------------------------------------------------------------------
     def _require_session(self, body: dict, write: bool = False):
@@ -289,7 +341,7 @@ class ConsoleService:
         if free < self.min_free * 2:
             raise JobError(f"磁盘剩余 {free:.1f} GB，低于安全下限 {self.min_free * 2:.0f} GB，拒绝开始录制", "low_disk", 409)
         self.ack({})                                              # a new recording supersedes the previous result
-        j = self.jobs.launch("record", argv_kw={"params": p}, params=p, timeout_s=180, label=f"insight-capture record --name {p['name']} --duration {p['duration_s']:g}")
+        j = self.jobs.launch("record", argv_kw={"params": p}, params=p, timeout_s=180, label=f"insight-capture record --name {p['name']}" + (f" --duration {p['duration_s']:g}" if p["duration_s"] > 0 else "（手动停止）"))
         return self.jobs.public(j)
 
     def stop(self, body: dict) -> dict:
@@ -329,6 +381,74 @@ class ConsoleService:
         if not s["actions"]["repair"]:
             raise JobError("该会话当前不允许恢复（仅限异常结束且尚未交付的会话）", "not_allowed", 409)
         return self.jobs.public(self.jobs.launch("repair", session=sid, session_path=str(sdir), label=f"insight-capture inspect {sid} --repair"))
+
+    # -- export (V1.2): background ZIP64 packages in <root>/.console/exports --------------------------------
+    EXPORT_FILE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,160}\.zip(\.sha256)?$")
+
+    @property
+    def export_dir(self) -> Path:
+        return console_dir(self.root) / "exports"
+
+    def export_start(self, body: dict) -> dict:
+        from .. import export_pkg
+        sid, sdir, s = self._require_session(body)
+        mode = str((body or {}).get("mode") or "")
+        if mode not in export_pkg.MODES:
+            raise JobError("导出模式必须是 full（完整数据包）或 report（质量报告包）", "bad_mode")
+        if s["state"] != "COMPLETE" or not s["actions"].get("export"):
+            raise JobError("仅允许导出状态为「完成」且已交付的录制", "not_complete", 409)
+        if any(j["kind"] == "export" for j in self.jobs.running()):
+            raise JobError("已有导出任务正在运行，请等待完成或先取消", "busy", 409)
+        try:
+            est = export_pkg.estimate(sdir, mode)
+            export_pkg.check_space(self.export_dir, est["bytes"])
+        except export_pkg.ExportError as e:
+            raise JobError(str(e), e.code, 409)
+        eid = "e" + datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:4]
+        j = self.jobs.launch("export", session=sid, session_path=str(sdir), argv_kw={"mode": mode, "out_dir": str(self.export_dir), "export_id": eid}, exclusive=False,
+                             params={"export_id": eid, "mode": mode, "bytes": est["bytes"]}, label=f"insight-capture export {sid} --mode {mode}")
+        self.events.add("INFO", "export", f"开始导出{export_pkg.MODE_ZH[mode]}：{s['name']}（约 {est['bytes'] / 1e9:.2f} GB）", sid)
+        return self.jobs.public(j)
+
+    def exports(self, session: str | None = None) -> list[dict]:
+        """Running / finished / failed exports (newest first): progress files of the export processes + the files on disk."""
+        d, out, seen = self.export_dir, [], set()
+        running = {(j.get("params") or {}).get("export_id"): j for j in self.jobs.list(60) if j["kind"] == "export"}
+        pdir = d / ".progress"
+        for pf in sorted(pdir.glob("*.json"), reverse=True)[:60] if pdir.exists() else []:
+            p = read_json(pf, None) or {}
+            eid = p.get("export_id")
+            if not eid or (session and p.get("session") != session):
+                continue
+            job = running.get(eid)
+            phase = p.get("phase")
+            if phase in ("preparing", "packing", "finalizing") and (job is None or job.get("status") != "running"):
+                phase = "failed"; p["error"] = p.get("error") or "导出进程已退出，未完成"
+            seen.add(p.get("file"))
+            f = d / p["file"] if p.get("file") else None
+            done = phase == "done" and f is not None and f.is_file()
+            out.append({"export_id": eid, "job": (job or {}).get("id"), "session": p.get("session"), "mode": p.get("mode"), "phase": phase if not (phase == "done" and not done) else "failed",
+                        "bytes_done": p.get("bytes_done", 0), "bytes_total": p.get("bytes_total", 0), "current": p.get("current"), "elapsed_s": p.get("elapsed_s"), "error": p.get("error"),
+                        "file": p.get("file") if done else None, "size": f.stat().st_size if done else None, "sha256": p.get("sha256") if done else None,
+                        "sha256_file": p.get("sha256_file") if done else None, "started_utc": p.get("started_utc"), "rss_peak_mb": p.get("rss_peak_mb")})
+        return out
+
+    def export_cancel(self, body: dict) -> dict:
+        eid = str((body or {}).get("export_id") or "")
+        for j in self.jobs.list(60):
+            if j["kind"] == "export" and (j.get("params") or {}).get("export_id") == eid and j.get("status") == "running":
+                pid = j.get("child_pid")
+                if pid and pid_alive(int(pid)) and "export" in proc_cmdline(int(pid)):
+                    os.kill(int(pid), signal.SIGTERM)                  # the export process removes its .part file itself; the session is never touched
+                    self.events.add("INFO", "export", "已请求取消导出（仅清理临时文件，原始数据不受影响）", j.get("session"))
+                    return {"ok": True}
+        raise JobError("没有找到正在运行的该导出任务", "not_found", 404)
+
+    def export_file(self, name: str) -> Path | None:
+        if not self.EXPORT_FILE_RE.match(name or ""):
+            return None
+        p = self.export_dir / name
+        return p if p.is_file() and not p.is_symlink() else None
 
     def open_dir(self, body: dict) -> dict:
         sid, sdir, _ = self._require_session(body)

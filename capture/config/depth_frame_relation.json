@@ -1,0 +1,43 @@
+{
+ "schema": 1,
+ "firmware": "2.1.5",
+ "measured_utc": "2026-11-30",
+ "tool": "tools/depth_ir_relation.py",
+ "question": "In which camera frame is /camera/camera/depth/image_rect_raw expressed, and what is its unit?",
+ "published_tf": "camera_camera_left -> camera_camera_depth (identity, from /tf_static)",
+ "verdict": "CONFIRMED",
+ "explanation": "depth is registered to the LEFT IR image (camera_camera_left): photo-consistency prefers H_left on 10/10 pairs and the registration shift is (0,0)",
+ "evidence": [
+  {
+   "session": "20261130_120506_room_loop",
+   "scene": "textured room, 1.3-2.4 m",
+   "pairs_used": 10,
+   "wins": {
+    "left": 10,
+    "right": 0
+   },
+   "verdict": "CONFIRMED",
+   "registration_shift_vs_left_px": "(0,0) on all 10 pairs (NCC 0.25-0.41); vs right IR: -6..-14 px (the stereo disparity)",
+   "best_scale_m_per_count": 0.001,
+   "scale_stable": true,
+   "median_margin_H_left_vs_H_right": 0.414
+  },
+  {
+   "session": "20261130_120351_wall_test",
+   "scene": "blank wall at ~0.7-0.9 m",
+   "pairs_used": 7,
+   "wins": {
+    "left": 5,
+    "right": 2
+   },
+   "verdict": "UNCONFIRMED",
+   "note": "inconclusive because the scene has too little texture - the tool reports this honestly instead of guessing"
+  }
+ ],
+ "conclusion": {
+  "depth_frame": "CONFIRMED on fw 2.1.5 (1 textured scene, 10/10 frame pairs): depth is registered to the LEFT IR image (camera_camera_left), no pixel offset; /tf_static identity camera_camera_left->camera_camera_depth is correct.",
+  "depth_unit": "measured 0.001 m per count (millimetres) by photo-consistency with the CameraInfo baseline; this is a self-consistency result, NOT an independent metric validation - confirm with reference.yaml ground-truth distances (P1.6).",
+  "limits": "one scene / one unit; rerun tools/depth_ir_relation.py on any textured session to extend the evidence; blank scenes give UNCONFIRMED."
+ },
+ "method": "photo-consistency: for each depth frame and nearest-stamp IR pair, warp the other IR image by the depth-derived disparity fx*baseline/(scale*Z) under H_left / H_right and several unit scales; smallest mean abs error on textured pixels wins; plus integer registration shift of |grad depth| vs |grad IR|."
+}

@@ -204,6 +204,7 @@ spec:
     JPEG: {path: reports/contract_evidence/jpeg_sof_check.json,  kind: measurement, what: 'JPEG SOF0 decode of RGB frames'}
     API: {path: reports/camera_data/stereo-format.json,          kind: measurement, what: 'camera web API GET (stereo-format, camera-format, deep-flow, ...) in reports/camera_data/*.json'}
     QOS: {path: reports/depth_loss/camera_writer_qos.txt,        kind: measurement, what: 'camera DDS writer QoS via Cyclone discovery'}
+    DF:  {path: config/depth_frame_relation.json,                kind: measurement, what: 'depth image frame / unit measurement: photo-consistency of depth vs left+right IR (tools/depth_ir_relation.py)'}
   roles:
     rgb:
       official_v1_2_0: {topic: /insight/camera_rgb/compressed, type: sensor_msgs/msg/CompressedImage, resolution: 1920x1088, encoding: jpeg, rate_hz: 30, unit: null}
@@ -321,6 +322,13 @@ spec:
       status: V
       sources: [M1, M2]
       note: 'located upstream of the host NIC, camera element undetermined: reports/3_depth_loss_root_cause.md. The gap-based estimate (8.5-9.0 %) UNDER-counts here; use the count-based number.'
+    DEV-DEPTH-FRAME:
+      title: 'Depth image frame and unit: /tf_static declares camera_camera_depth == camera_camera_left (identity); unit undocumented'
+      official: 'depth aligned to the left IR camera (guides: depth/infra1 share 544x640); unit mm in the guides'
+      measured: 'photo-consistency test on a textured scene: depth is registered to the LEFT IR image (10/10 frame pairs, zero pixel shift); best unit 0.001 m per count (millimetres). A blank-wall session is inconclusive (UNCONFIRMED)'
+      status: V
+      sources: [DF]
+      note: 'frame: CONFIRMED on 1 textured scene (tools/depth_ir_relation.py, config/depth_frame_relation.json). Unit: self-consistent with mm only - NOT independently validated; the unit status in the spec stays ? until reference distances (P1.6 reference.yaml) confirm it.'
     DEV-VIO-RATE:
       title: 'VIO: official /insight/vio_pose 30 Hz (v1.2.0) or 15 Hz (v1.2.1); measured vio_100hz 100 Hz and vio_image 30 Hz'
       official: '/insight/vio_pose PoseStamped, 30 Hz (v1.2.0) / 15 Hz (v1.2.1) - the two guide versions disagree'

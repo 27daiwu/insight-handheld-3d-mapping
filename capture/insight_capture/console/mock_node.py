@@ -40,7 +40,7 @@ class MockNode:
                            "last_wall_ns": time.time_ns(), "age_s": 0.02, "recv_rate_hz": None if hz is None else hz * 1.09, "delivered_hz": hz, "stamp_jitter_ms": 0.8,
                            "status": status})
         return {"t_wall_ns": time.time_ns(), "discovery": {"found": True, "prefix": "/camera/camera", "missing_required": [], "notes": [], "depth_publishing": True},
-                "topics": topics, "errors": [], "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": {}}}
+                "vio": {"state": "TRACKING_STATIC", "count": int(el), "since_s": round(el, 1), "last_msg_age_s": 0.4, "changes": []}, "topics": topics, "errors": [], "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": {}}}
 
     def render(self, role: str):
         if self.scenario == "waiting":
@@ -61,6 +61,10 @@ class MockNode:
         cv2.putText(img, f"MOCK {role}", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
         return buf.tobytes(), {"kind": "mock", "width": w, "height": h}
+
+    def last_stamps(self):
+        t = int((time.time() - self.t0) * 1e9) + 5_000_000_000
+        return {r: {"topic": tp, "stamp_ns": t, "age_ms": 4.0} for r, tp, nom in ROLES if nom}
 
     def start(self): pass
     def shutdown(self): pass

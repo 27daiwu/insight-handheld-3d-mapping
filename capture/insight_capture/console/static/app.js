@@ -218,6 +218,7 @@
     rows.push(...kvRow("ROS Domain", `${ros.domain_id ?? "–"}`, ros.monitor_ok === false ? "fail" : null, `localhost_only=${ros.localhost_only ?? "–"}；${ros.rmw || ""}`));
     rows.push(...kvRow("固件版本", dev.firmware ? dev.firmware : "未知", dev.firmware ? null : "warn", dev.firmware_source ? "来源: " + dev.firmware_source : "相机 Web API 不可达且无历史记录"));
     rows.push(...kvRow("磁盘剩余", dk.free_gb != null ? `${fnum(dk.free_gb, 1)} GB` : "–", { ok: "ok", warn: "warn", low: "fail" }[dk.level], dk.path ? `${dk.path}（安全下限 ${dk.min_free_gb} GB）` : ""));
+    if (dev.vio && dev.vio.state) rows.push(...kvRow("VIO", dev.vio.state, /^TRACKING(_STATIC)?$/i.test(dev.vio.state) ? "ok" : "warn", `厂商状态字符串（未解释）；已持续 ${dev.vio.since_s ?? "–"} s；消息 ${dev.vio.count} 条`).map((n) => { n.classList.add("opt"); return n; }));
     const dp = (dev.topics || []).find((t) => t.role === "depth");
     if (dp && dp.delivered_hz != null) rows.push(...kvRow("Depth", `${fnum(dp.delivered_hz, 1)} / ${fnum(dp.nominal_hz, 0)} Hz`, dp.level === "ok" ? null : "warn", dp.note || dp.topic).map((n) => { n.classList.add("opt"); return n; }));
     const sg = sig(rows.map((n) => n.textContent + (n.className || "") + (n.firstChild && n.firstChild.className || "")));
@@ -259,8 +260,8 @@
     const name = inName.value.trim() || (S && S.defaults ? S.defaults.name : "ws"), dur = Number(inDur.value);
     let msg = "";
     if (!NAME_RE.test(name)) msg = "名称只能含字母数字 _ . -，1–40 位";
-    else if (!(dur >= 5 && dur <= 14400) || !isFinite(dur)) msg = "时长需在 5–14400 秒之间";
-    inName.classList.toggle("bad", !NAME_RE.test(name)); inDur.classList.toggle("bad", !(dur >= 5 && dur <= 14400));
+    else if (!((dur >= 5 && dur <= 14400) || dur === 0) || !isFinite(dur)) msg = "时长为 0（手动停止）或 5–14400 秒";
+    inName.classList.toggle("bad", !NAME_RE.test(name)); inDur.classList.toggle("bad", !((dur >= 5 && dur <= 14400) || dur === 0));
     const hint = $("#formHint"); hint.textContent = msg; hint.classList.toggle("bad", !!msg);
     return msg ? null : { name, duration_s: dur };
   }
@@ -287,9 +288,19 @@
   }
   $("#bStart").addEventListener("click", async () => {
     const v = validate(); if (!v || $("#bStart").disabled) return;
-    ulog("INFO", `请求开始录制: ${v.name}，${v.duration_s} s（将先执行预检）`);
+    ulog("INFO", `请求开始录制: ${v.name}，${v.duration_s ? v.duration_s + " s" : "手动停止"}（将先执行预检）`);
     const d = await post("/api/console/record", v, "开始录制");
   });
+  // event marker: binds "now" to the host clock AND the camera's raw header stamps (server side); one click, no dialog
+  async function mark() {
+    if (!(S && S.state === "RECORDING") || $("#bMark").disabled) return;
+    $("#bMark").disabled = true;
+    const r = await api("/api/console/marker", { method: "POST", body: {}, timeout: 8000 });
+    if (!r.ok) ulog("ERROR", "事件标记失败: " + errText(r));
+    kick(); setTimeout(() => { $("#bMark").disabled = false; }, 400);
+  }
+  $("#bMark").addEventListener("click", mark);
+  document.addEventListener("keydown", (e) => { if ((e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) mark(); });
   $("#bStop").addEventListener("click", async () => {
     if (!window.confirm("确定停止当前录制？数据将被保存并进入交付流程。")) return;
     ulog("INFO", "请求停止录制");
@@ -303,8 +314,9 @@
     $("#liveBar").style.width = pct + "%";
     const hbBad = !r.heartbeat_ok, alive = r.supervisor_alive && r.recorder_alive;
     const t = $("#liveTxt");
+    $("#bMark").hidden = r.status !== "recording";
     t.replaceChildren(
-      h("div", null, `${r.status === "finalizing" ? "收尾中" : "录制中"} ${fdur(el)}${tgt ? " / " + fdur(tgt) : ""} · ${fbytes(r.bag_bytes)}${r.write_bytes_per_s ? " · " + (r.write_bytes_per_s / 1e6).toFixed(1) + " MB/s" : ""}`),
+      h("div", null, `${r.status === "finalizing" ? "收尾中" : "录制中"} ${fdur(el)}${tgt ? " / " + fdur(tgt) : "（手动停止）"} · ${fbytes(r.bag_bytes)}${r.write_bytes_per_s ? " · " + (r.write_bytes_per_s / 1e6).toFixed(1) + " MB/s" : ""}`),
       h("div", { class: hbBad || !alive ? "bad" : "" }, `心跳 ${fnum(r.heartbeat_age_s, 1)} s · Supervisor ${r.supervisor_alive ? "在线" : "离线"} · Recorder ${r.recorder_alive ? "在线" : "离线"}`));
   }
 
@@ -531,11 +543,67 @@
           h("td", null, h("div", { class: "acts" },
             h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openLogs(s.id); } }, "日志"),
             h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openSession(s.id); } }, "报告"),
-            h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openDir(s.id); } }, "打开目录"))));
+            h("button", { type: "button", class: "btn sm", onclick: (e) => { e.stopPropagation(); openDir(s.id); } }, "打开目录"),
+            s.actions && s.actions.export ? h("button", { type: "button", class: "btn sm", title: "导出完整数据包（ZIP64，含原始 Bag）或质量报告包", onclick: (e) => { e.stopPropagation(); openExport(s); } }, "导出") : null)));
     }) : [h("tr", null, h("td", { colspan: 8, class: "aux" }, "暂无会话")) ]));
     };
     fill();
     openModal(`历史录制（${SESS.length}）`, h("table", null, h("thead", null, h("tr", null, ["采集时间", "会话名称", "录制时长", "数据大小", "录制状态", "质量", "交付", "操作"].map((t, i) => h("th", { class: i === 2 || i === 3 ? "r" : "" }, t)))), tb));
+  }
+  // ------------------------------------------------------------ export (V1.2): background ZIP64 job, progress, download
+  const EXP_PHASE = { preparing: "准备中", packing: "打包中", finalizing: "收尾中", done: "已完成", failed: "失败", cancelled: "已取消" };
+  function openExport(s) {
+    const list = h("div", { class: "explist" }), msg = h("div", { class: "aux" }, "");
+    let timer = null, alive = true;
+    const start = async (mode) => {
+      msg.textContent = "正在创建导出任务…";
+      const r = await api("/api/console/export", { method: "POST", body: { session: s.id, mode }, timeout: 15000 });
+      msg.textContent = r.ok ? "" : "无法开始导出：" + errText(r);
+      if (r.ok) ulog("INFO", `开始导出${mode === "full" ? "完整数据包" : "质量报告包"}: ${s.name || s.id}`);
+      refresh();
+    };
+    const cancel = async (eid) => { const r = await api("/api/console/export/cancel", { method: "POST", body: { export_id: eid } }); if (!r.ok) msg.textContent = "取消失败：" + errText(r); refresh(); };
+    const card = (mode, title, sub, size) => h("div", { class: "expopt" }, h("b", null, title), h("div", { class: "aux" }, sub), h("div", { class: "aux num" }, size),
+      h("button", { type: "button", class: "btn" + (mode === "full" ? " primary" : ""), onclick: () => start(mode) }, "开始导出"));
+    async function refresh() {
+      if (!alive || $("#modal").hidden) { alive = false; clearInterval(timer); return; }
+      const r = await api(`/api/console/exports?session=${encodeURIComponent(s.id)}`, { timeout: 4000 });
+      if (!r.ok || !r.data) return;
+      const rows = (r.data.exports || []).map((e) => {
+        const run = ["preparing", "packing", "finalizing"].includes(e.phase), pct = e.bytes_total ? Math.min(100, Math.round(100 * e.bytes_done / e.bytes_total)) : 0;
+        const dl = (n) => `/api/console/export/download?name=${encodeURIComponent(n)}`;
+        return h("div", { class: "exprow" },
+          h("div", { class: "exphead" }, h("b", null, e.mode === "full" ? "完整数据包" : "质量报告包"), h("span", { class: "tag " + tagCls[{ done: "ok", failed: "fail", cancelled: "mute" }[e.phase] || "info"] }, EXP_PHASE[e.phase] || e.phase),
+            h("span", { class: "grow" }), h("span", { class: "aux num" }, run ? `${fbytes(e.bytes_done)} / ${fbytes(e.bytes_total)} · ${e.elapsed_s ?? 0}s` : e.size ? fbytes(e.size) : "")),
+          run ? h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })) : null,
+          run ? h("div", { class: "aux ell" }, (EXP_PHASE[e.phase] || "") + (e.current ? " · " + e.current : "")) : null,
+          e.phase === "failed" ? h("div", { class: "errbox" }, e.error || "导出失败") : null,
+          e.phase === "done" ? h("div", { class: "expdl" }, h("a", { class: "btn primary", href: dl(e.file), download: e.file }, "下载 ZIP"), h("a", { class: "btn", href: dl(e.sha256_file), download: e.sha256_file }, "SHA256 文件"),
+            h("span", { class: "aux mono", title: e.sha256 }, "SHA256 " + String(e.sha256 || "").slice(0, 16) + "…")) : null,
+          run ? h("div", { class: "expdl" }, h("button", { type: "button", class: "btn", onclick: () => cancel(e.export_id) }, "取消导出"), h("span", { class: "aux" }, "取消只清理临时文件，原始数据不受影响")) : null);
+      });
+      list.replaceChildren(...(rows.length ? rows : [h("div", { class: "aux" }, "尚无导出记录")]));
+    }
+    const body = h("div", null, h("div", { class: "expopts" },
+      card("full", "完整数据包", "原始 rosbag2（含 metadata.yaml）+ 质量报告 + 原始 SHA256SUMS + 数据契约 + 话题配置 + 离线 HTML；无压缩 ZIP64，解压后可直接校验与播放。", `约 ${fbytes(s.total_bytes ?? s.bag_bytes)}`),
+      card("report", "质量报告", "不含 Bag 的小型包：离线 quality_report.html、quality_report.json、manifest、数据契约、话题配置、README、SHA256SUMS。", "< 1 MB")), msg, h("div", { class: "sub" }, "导出记录"), list);
+    openModal(`导出 · ${s.name || s.id}`, body, [h("button", { type: "button", class: "btn", onclick: () => { alive = false; clearInterval(timer); openHistory(); } }, "返回历史录制")]);
+    refresh(); timer = setInterval(refresh, 1000);
+  }
+  // ------------------------------------------------------------ reference.yaml (independent measurements for absolute-accuracy validation)
+  async function openReference(sm) {
+    const ta = h("textarea", { class: "refta", spellcheck: "false", rows: 18, "aria-label": "reference.yaml" }), st = h("div", { class: "aux" }, "载入中…"), msg = h("div", { class: "errbox", hidden: true });
+    const body = h("div", null, h("div", { class: "aux" }, "独立实测数据（卷尺 / 激光 / 全站仪等）。保存时校验格式，并记录 SHA256；原录制数据与交付清单不受影响。事件标记编号见 markers。"), ta, msg, st);
+    let loaded = null;
+    const showSt = (g) => { st.className = "aux"; st.textContent = g.present ? `已保存 · SHA256 ${String(g.sha256).slice(0, 16)}… · ${g.ok ? "校验通过" : "校验失败：" + (g.errors || []).join("；")}` : "尚未录入（当前为模板，修改后保存）"; if (g.present && !g.ok) st.className = "aux bad"; };
+    const load = async () => { const r = await api(`/api/console/session/${encodeURIComponent(sm.id)}/reference`); if (r.ok) { loaded = r.data; ta.value = loaded.text; showSt(loaded); ta.readOnly = !!loaded.read_only; } else st.textContent = "读取失败：" + errText(r); };
+    const save = h("button", { type: "button", class: "btn primary", onclick: async () => {
+      msg.hidden = true; const r = await api("/api/console/reference", { method: "POST", body: { session: sm.id, text: ta.value }, timeout: 10000 });
+      if (!r.ok) { msg.hidden = false; msg.textContent = errText(r); return; }
+      ulog("INFO", `参考数据已保存（SHA256 ${r.data.sha256.slice(0, 12)}…）`); await load(); if (r.data.warnings && r.data.warnings.length) { msg.hidden = false; msg.className = "errbox warnbox"; msg.textContent = "已保存。建议：" + r.data.warnings.join("；"); }
+    } }, "保存");
+    openModal(`参考数据 · ${sm.name || sm.id}`, body, [h("button", { type: "button", class: "btn", onclick: () => { ta.value = loaded ? loaded.text : ta.value; } }, "还原"), save]);
+    load();
   }
   async function openDir(id) {
     try {
@@ -579,6 +647,8 @@
       h("button", { type: "button", class: "btn", disabled: !a.inspect || busyNow, title: "inspect 使用独立输出目录，不修改交付目录", onclick: () => sessionAction(id, "inspect", "质量检测") }, "质量检测"),
       h("button", { type: "button", class: "btn", onclick: () => openLogs(id, D.logs) }, "查看日志"),
       h("button", { type: "button", class: "btn", onclick: () => openDir(id) }, "打开目录"),
+      a.export ? h("button", { type: "button", class: "btn", onclick: () => openExport(sm) }, "导出…") : null,
+      h("button", { type: "button", class: "btn", title: "录入独立实测参考数据（reference.yaml，带 SHA256）", onclick: () => openReference(sm) }, "参考数据"),
       D.recovery && D.recovery.repair_available ? h("button", { type: "button", class: "btn danger", style: "flex:none", onclick: () => openRepair(id, D.recovery) }, "人工恢复") : null,
       h("span", { class: "aux" }, "质量检测输出到控制台独立目录，不修改会话目录；结果写入底部日志。"));
     const parts = [];

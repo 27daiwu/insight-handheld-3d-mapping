@@ -20,7 +20,7 @@ MAX_BYTES = 5_000_000
 
 
 _KEY_INFO = ("相机已连接", "相机已重新连接", "等待相机连接", "Recorder 已启动", "录制已结束", "会话完成", "数据交付完成", "控制台启动", "控制台退出", "录制请求已受理",
-             "预检通过", "预检未通过", "录制未启动")
+             "预检通过", "预检未通过", "录制未启动", "事件标记", "VIO 状态", "参考数据", "开始导出", "导出完成", "导出失败", "导出已取消")
 
 
 def is_detail(level: str, src: str, msg: str) -> bool:
@@ -97,12 +97,22 @@ class EventLog:
         return out[-limit:] if tail else out[:limit]
 
 
+def _json_err(j: dict) -> str:
+    """`error` text printed by a failed `export` process (json on its stdout)."""
+    out = (j.get("output_tail") or "")
+    i, k = out.find("{"), out.rfind("}")
+    try:
+        return str(json.loads(out[i:k + 1]).get("error") or "")
+    except ValueError:
+        return ""
+
+
 def fmt_dur(s) -> str:
     s = int(max(0, s or 0))
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
-JOB_ZH = {"preflight": "预检", "record": "启动录制", "stop": "停止录制", "deliver": "数据交付", "verify": "SHA256 校验", "inspect": "质量诊断", "repair": "人工恢复", "open": "打开目录"}
+JOB_ZH = {"preflight": "预检", "record": "启动录制", "stop": "停止录制", "deliver": "数据交付", "verify": "SHA256 校验", "inspect": "质量诊断", "repair": "人工恢复", "open": "打开目录", "export": "数据导出"}
 
 
 class Watcher(threading.Thread):
@@ -160,6 +170,7 @@ class Watcher(threading.Thread):
 
         if sess:
             self.session_tick(sess, first, now)
+            self.vio_tick(sess, snap, now)
         else:
             prev["sess"] = None
         self.auto_quality_tick(first)
@@ -301,6 +312,16 @@ class Watcher(threading.Thread):
             return
         if kind == "preflight":
             return
+        if kind == "export":
+            mz = {"full": "完整数据包", "report": "质量报告包"}.get(res.get("mode") or (j.get("params") or {}).get("mode"), "数据包")
+            if j["status"] == "ok":
+                log.add("INFO", "export", f"导出完成：{mz}（{(res.get('bytes') or 0) / 1e9:.2f} GB，{res.get('elapsed_s')} s，ZIP SHA256 {str(res.get('sha256'))[:12]}…），可在「历史录制 → 导出」下载", sid)
+            elif j["status"] == "cancelled":
+                log.add("INFO", "export", f"导出已取消：{mz}（临时文件已清理，原始数据未改动）", sid)
+            else:
+                err = _json_err(j)
+                log.add("ERROR", "export", f"导出失败：{mz}" + (f"：{err}" if err else f"（退出码 {j.get('rc')}）") + "；原始数据未改动", sid)
+            return
         if j["status"] == "ok":
             extra = ""
             if kind == "verify":
@@ -405,6 +426,39 @@ class Watcher(threading.Thread):
             self.hb_bad_since = None
         if live and not s.get("read_only"):
             (self.auto_dir / sid).touch()
+
+    def vio_tick(self, s: dict, snap: dict, now: float):
+        """While RECORDING: the VIO state (vendor string, uninterpreted) is logged on every change and sampled every 5 s into extras/vio_status.jsonl with the
+        host clock and the newest IMU header stamp. TRACKING / TRACKING_STATIC = fine; any other state is reported once as a WARN (meaning not documented by the vendor)."""
+        vio = snap.get("vio") or {}
+        prev = self.prev
+        if s["state"] != "RECORDING" or s.get("read_only") or not vio.get("state"):
+            prev["vio_sid"] = None if s["state"] != "RECORDING" else prev.get("vio_sid")
+            return
+        state, sid = vio["state"], s["id"]
+        if prev.get("vio_sid") != sid:
+            prev.update(vio_sid=sid, vio_state=None, vio_last=0.0)
+        changed = state != prev.get("vio_state")
+        if changed or now - prev.get("vio_last", 0.0) >= 5.0:
+            imu = next((t for t in snap.get("topics", []) if t["role"] == "imu"), {})
+            from .. import extras
+            try:
+                extras.append_line(Path(s["path"]), "vio_status.jsonl", json.dumps({"host_wall_ns": time.time_ns(), "host_mono_ns": time.monotonic_ns(), "state": state, "changed": changed,
+                                                                                    "state_age_s": vio.get("since_s"), "last_msg_age_s": vio.get("last_msg_age_s"),
+                                                                                    "camera_stamp_ns_imu": imu.get("last_stamp_ns")}, ensure_ascii=False))
+            except OSError:
+                pass
+            prev["vio_last"] = now
+        if changed:
+            old = prev.get("vio_state")
+            prev["vio_state"] = state
+            ok = state.upper() in ("TRACKING", "TRACKING_STATIC")             # the only two states ever observed on fw 2.1.5 (DATA_CONTRACT); anything else is reported
+            if old is None:
+                self.log.add("INFO", "vio", f"VIO 状态：{state}（录制期间持续记录）", sid)
+            elif ok:
+                self.log.add("INFO", "vio", f"VIO 状态：{old} → {state}", sid)
+            else:
+                self.log.add("WARN", "vio", f"VIO 状态异常：{old} → {state}（可能丢失跟踪；该状态含义未经厂商确认）", sid)
 
     def state_msg(self, s):
         log, st, sid = self.log, s["state"], s["id"]

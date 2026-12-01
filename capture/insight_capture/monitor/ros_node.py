@@ -44,7 +44,7 @@ BLIND_AFTER_S = 6.0        # ros2 daemon sees the camera, our participant does n
 RESTART_COOLDOWN_S = 30.0
 REBUILD_GUARD_S = 3.0      # new writers appearing on the other topics of the same camera right after a rebuild are the same re-plug
 LATCHED_ROLES = {"tf_static"}
-STATIC_ROLES = {"tf_static", "rgb_info", "stereo_left_info", "stereo_right_info", "depth_info"}   # one valid message is enough; never prove liveness
+STATIC_ROLES = {"tf_static", "rgb_info", "stereo_left_info", "stereo_right_info", "depth_info", "vio_status"}   # one valid message is enough; never prove liveness
 SLOT_MAX_AGE_S = 2.0       # preview frame older than this is not served (never show a frozen / cached picture of an unplugged camera)
 NET_LIVE_AGE_S = 0.5              # a dynamic topic with a message this young proves the camera is reachable over the interfaces the participant already has
 NET_RESTART_COOLDOWN_S = 3.0      # a NIC that appeared after our DDS participant was created needs a NEW participant (Fast DDS binds interfaces at creation)
@@ -187,6 +187,7 @@ class MonitorNode:
         self._last_net_restart = -1e9
         self._rec: dict | None = None                         # open recovery episode {t0, stages:{name:{t,detail}}}
         self._rec_hist: collections.deque = collections.deque(maxlen=5)
+        self.vio: dict = {"state": None, "since_mono": None, "last_msg_mono": None, "count": 0, "changes": collections.deque(maxlen=30)}
         self._paused = threading.Event()
         self._parked = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -336,6 +337,21 @@ class MonitorNode:
                 self._probe_busy = False
         threading.Thread(target=run, daemon=True, name="cam-probe").start()
 
+    def _vio_msg(self, data: bytes, mono_ns: int, wall_ns: int):
+        """std_msgs/String CDR: 4 header bytes, uint32 length (incl. NUL), text. The vendor never documented the state vocabulary: kept verbatim."""
+        try:
+            n = int.from_bytes(data[4:8], "little" if data[1] & 1 else "big")
+            text = data[8:8 + n - 1].decode("utf-8", "replace").strip()
+        except Exception:
+            return
+        if not text:
+            return
+        v = self.vio
+        v["last_msg_mono"], v["count"] = mono_ns, v["count"] + 1
+        if text != v["state"]:
+            v["changes"].append({"state": text, "wall_ns": wall_ns, "mono_ns": mono_ns, "prev": v["state"]})
+            v["state"], v["since_mono"] = text, mono_ns
+
     # -- recovery timeline (network -> discovery -> first frame -> core topics -> preview) ----------------
     def _rec_mark(self, stage: str, now: float | None = None, detail: str = ""):
         now = time.monotonic() if now is None else now
@@ -400,6 +416,7 @@ class MonitorNode:
             ts.update(spec["types"])
         for g in (self.profile.get("global_topics") or {}).values():
             ts.add(g["type"])
+        ts.add("std_msgs/msg/String")                                # <prefix>/vio_status (optional extra: VIO state text)
         return ts
 
     def _graph(self) -> GraphList:
@@ -474,6 +491,10 @@ class MonitorNode:
                     continue
                 for m in ms:
                     sel[m.topic] = (role, m.type)
+        if d.found and not self.light:
+            for m in d.extras:                                   # optional VIO state topic (std_msgs/String): shown / logged, never part of the connection verdict
+                if m.topic.endswith("/vio_status") and m.type == "std_msgs/msg/String":
+                    sel[m.topic] = ("vio_status", m.type)
         self._expected_roles = {r for r in {rt[0] for rt in sel.values()}}
         self._pubcount = {t: len(pubs_of.get(t, [])) for t in {*sel, *self._subs}}
         self.discovery = {"found": d.found, "prefix": d.prefix, "missing_required": d.missing_required, "notes": d.notes,
@@ -590,6 +611,8 @@ class MonitorNode:
                     return
                 stamp = parse_header_stamp(data) if header else None
                 live.push(mono, stamp, len(data), wall)
+                if role == "vio_status":
+                    self._vio_msg(data, mono, wall)
                 if self._rec is not None and "first_valid" not in self._rec["stages"] and not live.static:
                     self._rec_mark("first_valid", time.monotonic(), f"{role} 收到首个有效消息")
                 if slot is not None and self.preview_enabled:
@@ -637,6 +660,7 @@ class MonitorNode:
                 self._last_preview_ns.pop(role, None)
 
     def _drop_all(self):
+        self.vio.update(state=None, since_mono=None, last_msg_mono=None)
         for topic in list(self._subs):
             self._unsubscribe(topic, drop_role=True)
         self.live.clear(); self.roles.clear(); self._pubcount.clear()
@@ -712,6 +736,21 @@ class MonitorNode:
         finally:
             self._paused.clear()
 
+    def last_stamps(self) -> dict:
+        """Newest valid message per dynamic role: camera header stamp (device clock, untouched) + how long ago it was received (monotonic)."""
+        now = time.monotonic_ns()
+        out = {}
+        for t in list(self.live.values()):
+            if t.static or t.last_stamp_ns is None or t.last_mono_ns is None:
+                continue
+            out[t.role] = {"topic": t.name, "stamp_ns": t.last_stamp_ns, "age_ms": round((now - t.last_mono_ns) / 1e6, 1)}
+        return out
+
+    def _vio_public(self, now_m_ns: int) -> dict:
+        v = self.vio
+        return {"state": v["state"], "count": v["count"], "since_s": None if v["since_mono"] is None else round((now_m_ns - v["since_mono"]) / 1e9, 1),
+                "last_msg_age_s": None if v["last_msg_mono"] is None else round((now_m_ns - v["last_msg_mono"]) / 1e9, 1), "changes": list(v["changes"])[-10:]}
+
     # -- API for the HTTP layer --------------------------------------------------------
     def snapshot(self) -> dict:
         now_m, now_w = time.monotonic_ns(), time.time_ns()
@@ -750,7 +789,7 @@ class MonitorNode:
         graph["net"] = {"interfaces": {n: v[1] for n, v in self._net_cur.items()}, "participant_interfaces": {n: v[1] for n, v in self._net_known.items()},
                         "net_restarts": self._net_restarts}
         return {"t_wall_ns": now_w, "discovery": self.discovery, "topics": topics, "generation": self.generation, "graph": graph, "camera": camera,
-                "recovery": recovery,
+                "recovery": recovery, "vio": self._vio_public(now_m),
                 "preview": {"enabled": self.preview_enabled, "hz": self.preview_hz, "depth_mode": self.depth_mode, "dropped": dropped,
                             "fresh": None if self.light else {r: sl.fresh() for r, sl in slots.items()}},
                 "errors": list(self._errors),

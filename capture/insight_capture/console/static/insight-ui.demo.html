@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>insight-ui.css 组件示例</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="insight-ui.css">
+<style>body{overflow:auto;height:auto;padding:24px;max-width:980px;margin:0 auto}section{margin:0 0 22px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}</style></head>
+<body>
+<h1>insight-ui.css · 组件示例</h1>
+<p class="aux">计算端 / 其他 Insight 工具复用：<code class="mono">&lt;link rel="stylesheet" href="insight-ui.css"&gt;</code>，页面布局写在自己的样式表里（放在它之后）。本页只依赖该文件。</p>
+
+<section class="mod"><h2>状态标签 / 圆点 / 胶囊</h2>
+<div class="row"><span class="tag t-ok">PASS</span><span class="tag t-warn">WARN</span><span class="tag t-fail">FAIL</span><span class="tag t-info">运行中</span><span class="tag t-rec">REC</span><span class="tag t-mute">IDLE</span></div>
+<div class="row"><span class="pill s-ok"><i class="dot"></i>后端 <b>已连接</b></span><span class="pill s-warn"><i class="dot"></i>相机 <b>恢复中 5/8</b></span><span class="pill s-fail"><i class="dot"></i>核心数据 <b>0/8</b></span></div></section>
+
+<section class="mod"><h2>按钮 / 输入 / 开关</h2>
+<div class="row"><button class="btn primary" style="flex:none">主要操作</button><button class="btn">普通</button><button class="btn danger" style="flex:none">危险</button><button class="btn" disabled>禁用</button><button class="btn sm">小按钮</button>
+<input type="text" placeholder="文本输入" style="width:160px"><select><option>下拉</option></select>
+<button class="switch" role="switch" aria-checked="true"><i></i><b>ON</b></button><label class="chk"><input type="checkbox" checked>复选</label></div></section>
+
+<section class="mod"><h2>键值列表 / 进度</h2>
+<dl class="kv"><dt>相机连接</dt><dd><i class="dot" style="background:var(--ok)"></i><span class="v num">相机已连接</span></dd><dt>核心数据</dt><dd><i class="dot" style="background:var(--ok)"></i><span class="v num">8 / 8</span></dd>
+<dt>固件版本</dt><dd><i class="dot" style="background:var(--warn)"></i><span class="v num">2.1.5</span></dd><div class="sep"></div></dl>
+<div class="bar" style="margin-top:8px"><i style="width:62%"></i></div>
+<div class="stepper"><i class="done"></i><i class="done"></i><i class="cur"></i><i></i><i></i></div></section>
+
+<section class="mod"><h2>表格 / 消息框 / 日志行</h2>
+<table><thead><tr><th>角色</th><th class="r">消息数</th><th class="r">Hz</th><th>状态</th></tr></thead><tbody>
+<tr><td>imu</td><td class="r num">52326</td><td class="r num">399.55</td><td><span class="tag t-ok">PASS</span></td></tr>
+<tr><td>depth</td><td class="r num">1676</td><td class="r num">12.80</td><td><span class="tag t-warn">WARN</span></td></tr></tbody></table>
+<div class="errbox" style="margin-top:10px">错误提示框：原始数据未改动。</div>
+<div class="logbody" style="margin-top:10px;border:1px solid var(--line);border-radius:6px;height:90px">
+<div class="ll INFO"><span class="t num">2026-11-30 20:00:00</span><span class="lv">INFO</span><span class="src">device</span><span class="m">相机已连接</span></div>
+<div class="ll WARN"><span class="t num">2026-11-30 20:00:09</span><span class="lv">WARN</span><span class="src">vio</span><span class="m">VIO 状态异常</span></div>
+<div class="ll ERROR"><span class="t num">2026-11-30 20:00:12</span><span class="lv">ERROR</span><span class="src">session</span><span class="m">录制失败</span></div></div></section>
+</body></html>

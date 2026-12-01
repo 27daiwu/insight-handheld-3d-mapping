@@ -92,6 +92,29 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify", action="store_true", help="only verify SHA256SUMS and the delivery files")
     s.add_argument("--json", action="store_true")
 
+    s = sub.add_parser("export", help="export a delivered session as a ZIP64 package: --mode full (bag + reports) or report (quality report only)")
+    s.add_argument("session")
+    s.add_argument("--mode", choices=["full", "report"], default="full")
+    s.add_argument("--out-dir", help="default: <root>/.console/exports")
+    s.add_argument("--export-id", default=None)
+    s.add_argument("--json", action="store_true")
+
+    s = sub.add_parser("extras", help="supplementary session data (markers, VIO log, reference, calibration): --verify its checksums or --derive calibration / VIO timeline from the bag")
+    s.add_argument("session")
+    s.add_argument("--verify", action="store_true")
+    s.add_argument("--derive", action="store_true")
+    s.add_argument("--json", action="store_true")
+
+    s = sub.add_parser("reference", help="reference measurements (extras/reference): --template, --set FILE, --show, --verify")
+    s.add_argument("session")
+    s.add_argument("--template", action="store_true")
+    s.add_argument("--set", metavar="FILE")
+    s.add_argument("--show", action="store_true")
+    s.add_argument("--verify", action="store_true")
+
+    s = sub.add_parser("_derive")
+    s.add_argument("session_dir")
+
     s = sub.add_parser("open", help="open the dataset folder in the file manager")
     s.add_argument("session", nargs="?")
     s.add_argument("--print-only", action="store_true")
@@ -134,6 +157,56 @@ def main(argv=None) -> int:
     if args.cmd == "deliver":
         from .dataset import deliver_cli
         return deliver_cli(args)
+    if args.cmd == "export":
+        import time as _t
+        from pathlib import Path as _P
+        from .config import data_root
+        from .export_pkg import run_cli
+        from .session import resolve_session
+        root = data_root(args.root)
+        sdir = resolve_session(root, args.session)
+        if sdir is None:
+            print("no session found", file=sys.stderr)
+            return 2
+        eid = args.export_id or "e" + _t.strftime("%Y%m%dT%H%M%S")
+        return run_cli(sdir, args.mode, _P(args.out_dir) if args.out_dir else root / ".console" / "exports", eid, args.json)
+    if args.cmd == "_derive":
+        from .session_meta import write_derived
+        return 0 if all(v is True for k, v in write_derived(args.session_dir).items() if not k.endswith(".error")) else 1
+    if args.cmd in ("extras", "reference"):
+        from pathlib import Path as _P
+        from .config import data_root
+        from .session import resolve_session
+        sdir = resolve_session(data_root(args.root), args.session)
+        if sdir is None:
+            print("no session found", file=sys.stderr)
+            return 2
+        if args.cmd == "extras":
+            from . import extras
+            if args.derive:
+                from .session_meta import write_derived
+                print(json.dumps(write_derived(sdir), indent=1))
+            v = extras.verify(sdir)
+            print(json.dumps(v, indent=1) if args.json or args.derive else f"{sdir.name}: extras {'OK' if v.get('ok') else 'NOT OK'} ({v.get('checked', 0)} files; mismatch={v.get('mismatch')} missing={v.get('missing')} unlisted={v.get('unlisted')})"
+                  if v.get("present") else f"{sdir.name}: no extras/")
+            return 0 if (v.get("ok") or not v.get("present")) else 1
+        from . import markers, reference
+        if args.template:
+            print(reference.template(sdir.name, [m["seq"] for m in markers.read(sdir)]), end="")
+            return 0
+        if args.set:
+            try:
+                r = reference.save(sdir, _P(args.set).read_text(encoding="utf-8"))
+            except ValueError as e:
+                print(f"INVALID: {e}", file=sys.stderr)
+                return 2
+            print(f"saved reference.yaml sha256={r['sha256']}" + "".join(f"\n  warning: {w}" for w in r["warnings"]))
+            return 0
+        r = reference.read(sdir)
+        if args.show and r.get("present"):
+            print(r["text"], end="")
+        print(f"reference: {'present' if r.get('present') else 'absent'}" + (f" sha256 {'OK' if r['ok'] else 'MISMATCH'} {r['sha256']}" if r.get("present") else ""), file=sys.stderr)
+        return 0 if (not r.get("present") or r["ok"]) else 1
     if args.cmd == "open":
         from .dataset import open_cli
         return open_cli(args)

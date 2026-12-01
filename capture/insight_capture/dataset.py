@@ -45,7 +45,7 @@ def sha256_file(p: Path, chunk: int = 8 << 20) -> str:
 def _sum_files(sdir: Path) -> list[Path]:
     out = []
     for p in sorted(sdir.rglob("*")):
-        if p.is_file() and not p.is_symlink() and p.name not in EXCLUDE_FROM_SUMS and not p.name.endswith(".tmp") and p.relative_to(sdir).parts[0] != "ACTIVE":
+        if p.is_file() and not p.is_symlink() and p.name not in EXCLUDE_FROM_SUMS and not p.name.endswith(".tmp") and p.relative_to(sdir).parts[0] not in ("ACTIVE", "extras"):   # extras/ has its own checksum list (extras.py)
             out.append(p)
     return out
 

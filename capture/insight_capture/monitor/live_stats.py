@@ -31,6 +31,7 @@ class TopicLive:
         self.last_wall_ns: int | None = None
         self.first_mono_ns: int | None = None
         self.last_mono_ns: int | None = None
+        self.last_stamp_ns: int | None = None          # newest header stamp (camera clock) of a VALID message
 
     def push(self, recv_mono_ns: int, stamp_ns: int | None, nbytes: int, wall_ns: int | None = None) -> None:
         with self._lock:
@@ -39,6 +40,8 @@ class TopicLive:
             self.bytes += nbytes
             self.last_wall_ns = wall_ns if wall_ns is not None else time.time_ns()
             self.last_mono_ns = recv_mono_ns
+            if stamp_ns is not None:
+                self.last_stamp_ns = stamp_ns
             if self.first_mono_ns is None:
                 self.first_mono_ns = recv_mono_ns
 
@@ -60,6 +63,7 @@ class TopicLive:
                "window_s": self.window_ns / NS, "window_n": len(items),
                "static": self.static, "invalid": invalid, "invalid_reason": inv_reason}
         out["last_wall_ns"] = last_wall
+        out["last_stamp_ns"] = self.last_stamp_ns
         out["age_s"] = None if last_mono is None else round((now_mono_ns - last_mono) / NS, 3)
         if len(items) >= 3:
             recv = [x[0] for x in items]

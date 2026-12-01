@@ -16,7 +16,7 @@ from . import CONSOLE_VERSION
 from .jobs import JobError
 
 STATIC = Path(__file__).resolve().parent / "static"
-STATIC_FILES = {"/app.js": "application/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8", "/favicon.svg": "image/svg+xml"}
+STATIC_FILES = {"/app.js": "application/javascript; charset=utf-8", "/app.css": "text/css; charset=utf-8", "/insight-ui.css": "text/css; charset=utf-8", "/insight-ui.demo.html": "text/html; charset=utf-8", "/favicon.svg": "image/svg+xml"}
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
@@ -26,6 +26,25 @@ class ConsoleHandler(MonitorHandler):
 
     def _err(self, e: JobError):
         self._json({"error": str(e), "code": e.code}, e.http)
+
+    def _stream_file(self, f: Path):
+        """Download a finished export: streamed in 1 MiB chunks (a multi-GB package never sits in memory)."""
+        try:
+            size = f.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip" if f.suffix == ".zip" else "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f'attachment; filename="{f.name}"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(f, "rb") as h:
+                while True:
+                    b = h.read(1 << 20)
+                    if not b:
+                        break
+                    self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     # ---------------------------------------------------------------------- GET
     def do_GET(self):
@@ -44,6 +63,17 @@ class ConsoleHandler(MonitorHandler):
                                    "root": str(self.service.root), "mock": bool(getattr(self.node, "mock", False))})
             if p == "/api/console/state":
                 return self._json(self.service.state())
+            if p == "/api/console/exports":
+                q = parse_qs(u.query)
+                return self._json({"exports": self.service.exports((q.get("session") or [None])[0])})
+            if p == "/api/console/export/download":
+                f = self.service.export_file((parse_qs(u.query).get("name") or [""])[0])
+                if f is None:
+                    return self._json({"error": "not found", "code": "not_found"}, 404)
+                return self._stream_file(f)
+            m = re.fullmatch(r"/api/console/session/([^/]+)/reference", p)
+            if m:
+                return self._json(self.service.reference_get(unquote(m.group(1))))
             if p == "/api/console/sessions":
                 return self._json({"sessions": self.service.sessions()})
             if p == "/api/console/token":
@@ -118,10 +148,11 @@ class ConsoleHandler(MonitorHandler):
                 return self._json({"enabled": node.preview_enabled, "depth_mode": node.depth_mode, "hz": node.preview_hz})
             routes = {"/api/console/preflight": svc.preflight, "/api/console/record": svc.record, "/api/console/stop": svc.stop,
                       "/api/console/deliver": svc.deliver, "/api/console/verify": svc.verify, "/api/console/inspect": svc.inspect,
-                      "/api/console/repair": svc.repair, "/api/console/ack": svc.ack, "/api/console/settings": svc.set_settings}
+                      "/api/console/repair": svc.repair, "/api/console/ack": svc.ack, "/api/console/settings": svc.set_settings,
+                      "/api/console/export": svc.export_start, "/api/console/marker": svc.marker, "/api/console/reference": svc.reference_save, "/api/console/export/cancel": svc.export_cancel}
             if u.path in routes:
                 r = routes[u.path](body)
-                return self._json({"ok": True, "job": r} if u.path not in ("/api/console/ack", "/api/console/settings") else r)
+                return self._json({"ok": True, "job": r} if u.path not in ("/api/console/ack", "/api/console/settings", "/api/console/export/cancel", "/api/console/marker", "/api/console/reference") else r)
             if u.path == "/api/console/open":
                 r = svc.open_dir(body)
                 return self._json(r, 200 if r.get("ok") else 200)

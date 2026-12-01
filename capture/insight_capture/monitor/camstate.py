@@ -11,6 +11,7 @@ Freshness is judged by the node on the monotonic clock (TopicLive.age_s / status
 from __future__ import annotations
 
 IMAGE_ROLES = ("rgb", "stereo_left", "stereo_right", "depth")
+OPTIONAL_ROLES = ("vio_status",)            # shown / logged, never part of the connection verdict
 OK_STATUS = ("ok", "slow")                     # 'slow' = valid data below nominal rate: still data (the rate is a WARN, not a connection fault)
 WHY = {"no_data": "尚无有效数据", "invalid": "只收到无效消息", "stale": "数据超时"}
 
@@ -54,7 +55,7 @@ def evaluate(topics: list[dict], discovery: dict, node_state: str | None, requir
     if not ever:
         return _res("waiting_for_data", "discovered", "waiting", False,
                     f"已发现相机话题（{len(topics)} 个），尚未收到有效数据" + (f"；已丢弃 {n_inv} 条无效消息" if n_inv else ""), core=cn)
-    expected = list(dict.fromkeys(core + [t["role"] for t in topics]))
+    expected = list(dict.fromkeys(core + [t["role"] for t in topics if t["role"] not in OPTIONAL_ROLES]))
     problems = []
     for r in expected:
         t = by.get(r)
