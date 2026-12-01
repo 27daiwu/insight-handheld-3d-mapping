@@ -10,7 +10,10 @@
     python -m insight_mapping.p15.absacc retro-sheet <run_dir> [--out sheet_dir]            (P1.6: BLANK printable measurement sheet for an existing map)
     python -m insight_mapping.p15.absacc retro-import <filled.csv|yaml> <run_dir> [--sheet DIR] [--out reference.yaml]   (P1.6: filled sheet -> reference.yaml)
     python -m insight_mapping.p15.absacc marker-sheet [--paper A4|A3] [--ids 0,1,2,3] --out DIR                  (P1.6: printable ArUco marker pages for the simple plan)
-    python -m insight_mapping.p15.absacc evaluate-run <run_dir> [--reference REF] [--exclude-unrefined] [--json] [--out FILE]   (P1.6: measurements.json + reference.yaml)
+    python -m insight_mapping.p15.absacc import-capture-reference <session_dir> [--run <run_dir>] [--out FILE] [--no-checksum] [--force]   (P1.7.1: capture console's extras/reference -> mapping reference.yaml)
+    python -m insight_mapping.p15.absacc evaluate-run <run_dir> [--reference REF] [--exclude-unrefined] [--sessions-root DIR] [--no-checksum] [--json] [--out FILE]
+                                                                                              (P1.6: measurements.json + reference.yaml; P1.7.1: falls back to the session's extras/reference)
+    check-reference / evaluate-run --reference accept the mapping format AND the capture console's format (schema_version: 1 + measurements).
 
 CORE RULE: self-consistency metrics are never reported as absolute accuracy; absolute statements need a grade A/B reference with 1σ.
 Without such a reference every absolute command prints NOT EVALUATED and exits 0 (a missing reference is a result, not an error).
@@ -130,6 +133,19 @@ def expected_halfwidth(lengths_m, u_ref_m=0.002, pick_pt_m=0.012, confidence=0.9
 
 
 # ------------------------------------------------------------------------------------------------------------ CLI
+def _print_capture(c):
+    """P1.7.1: what the capture-console reference could NOT contribute (skipped / unlinked / integrity)."""
+    if not c:
+        return
+    integ = c.get("integrity") or {}
+    if integ.get("problems"):
+        print("  INTEGRITY PROBLEM (all items unusable): " + "; ".join(integ["problems"]))
+    for x in c.get("skipped", []):
+        print(f"  skipped   {x['id']} ({x.get('kind')}): {x['reason']}")
+    for x in c.get("unlinked", []):
+        print(f"  unlinked  {x['id']}: {x['reason']}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="absacc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -155,7 +171,10 @@ def main(argv=None):
     p = sub.add_parser("retro-import"); p.add_argument("filled"); p.add_argument("run_dir"); p.add_argument("--sheet"); p.add_argument("--out")
     p.add_argument("--link-tol", type=float, default=0.15)
     p = sub.add_parser("marker-sheet"); p.add_argument("--paper", default="A4", choices=["A4", "A3"]); p.add_argument("--ids", default="0,1,2,3"); p.add_argument("--out", required=True)
+    p = sub.add_parser("import-capture-reference"); p.add_argument("session_dir"); p.add_argument("--run"); p.add_argument("--out")
+    p.add_argument("--no-checksum", action="store_true"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("evaluate-run"); p.add_argument("run_dir"); p.add_argument("--reference"); p.add_argument("--exclude-unrefined", action="store_true")
+    p.add_argument("--sessions-root"); p.add_argument("--no-checksum", action="store_true")
     p.add_argument("--target-pct", type=float, default=0.5); p.add_argument("--json", action="store_true"); p.add_argument("--out")
     a = ap.parse_args(argv)
 
@@ -177,11 +196,27 @@ def main(argv=None):
         print(_dump(r))
         return 0
     if a.cmd == "evaluate-run":
-        r = evaluate_run(a.run_dir, a.reference, unrefined="exclude" if a.exclude_unrefined else "downweight", target_pct=a.target_pct)
+        r = evaluate_run(a.run_dir, a.reference, unrefined="exclude" if a.exclude_unrefined else "downweight", target_pct=a.target_pct,
+                         sessions_root=a.sessions_root, verify_checksum=not a.no_checksum)
         if a.out:
             Path(a.out).write_text(_dump(r))
-        print(_dump(r) if a.json else (r["grade_statement"] + "\n" + r["statement"]))
+        if a.json:
+            print(_dump(r))
+        else:
+            print(r["grade_statement"] + "\n" + r["statement"])
+            print(f"reference: {r.get('reference_source_file') or '(none)'}  [{r.get('reference_format') or '-'}]")
+            _print_capture(r.get("reference_capture"))
         return 0
+    if a.cmd == "import-capture-reference":
+        from . import abs_capref
+        try:
+            r = abs_capref.import_capture_reference(a.session_dir, a.run, a.out, verify_checksum=not a.no_checksum, force=a.force)
+        except FileExistsError as e:
+            print(f"ERROR: {e}")
+            return 2
+        print(_dump({k: v for k, v in r.items() if k != "document"}))
+        print(r["verdict"])
+        return 0 if r.get("written") and r.get("n_usable") else 1
     if a.cmd == "template":
         t = template_text()
         if a.out:
@@ -192,7 +227,12 @@ def main(argv=None):
     if a.cmd == "check-reference":
         rs = load_reference(a.reference)
         r = check_report(rs)
-        print(_dump(r) if a.json else r["verdict"] + "\n" + _dump(r))
+        if a.json:
+            print(_dump(r))
+        else:
+            print(r["verdict"])
+            _print_capture(r.get("capture"))
+            print(_dump(r))
         return 0 if r["ok_for_absolute"] else 1
     if a.cmd == "budget" and a.set:
         r = expected_halfwidth([float(x) for x in a.set.split(",")], a.u_ref_mm / 1e3, a.pick_mm / 1e3, target_pct=a.target_pct)

@@ -80,6 +80,7 @@ cp -a /media/usb/session_20261201_101500  ~/motion_datasets/mapping/sessions/   
 
 **精度声明**：测距给出的是“模型内部”的几何距离。它**不是**经过独立参考验证的绝对精度。已有会话没有记录独立参考（卷尺/激光/标志板），因此绝对精度**未评估**；
 `GET /api/runs/<run>/accuracy` 与界面中的精度等级只在存在独立参考数据时才给出定量声明。获取绝对精度需要按 `docs/P16_CAPTURE_SIMPLE.md`（卷尺+激光）或 `docs/P16_CAPTURE_FULL.md` 实测参考，再用 `absacc` 工具评估。
+采集控制台录入的参考（`<会话>/extras/reference/reference.yaml`）会被 `absacc` / `evaluate_run` 直接识别（找不到 `<run>/reference.yaml` 时回退到会话的参考；`absacc import-capture-reference`），需在条目里用 `map:` 关联到建图控制台的测量 id，见 `docs/P15_ABSOLUTE_ACCURACY.md` 第 13 节。
 
 ## 6. 导出
 

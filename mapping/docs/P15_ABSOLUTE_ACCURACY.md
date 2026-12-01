@@ -216,7 +216,7 @@ python -m insight_mapping.p15.absacc marker-sheet [--paper A4|A3] [--ids 0,1,2,3
 
 ## 11. `evaluate_run`（控制台 `GET /api/runs/<run>/accuracy` 的后端）
 
-`absacc.evaluate_run(run_dir, references=None, *, unrefined="downweight"|"exclude", unknown_bound_m=0.03, unrefined_max_bound_m=0.05, target_pct=0.5, voxel=None, use_map=True) -> dict`。读 `run_dir/measurements.json` 和 `run_dir/reference.yaml`（或传入的路径/字典/条目列表），**评估规则不变**（`abs_scale.evaluate_scale`），只做：
+`absacc.evaluate_run(run_dir, references=None, *, unrefined="downweight"|"exclude", unknown_bound_m=0.03, unrefined_max_bound_m=0.05, target_pct=0.5, voxel=None, use_map=True, sessions_root=None, verify_checksum=True) -> dict`。读 `run_dir/measurements.json` 和 `run_dir/reference.yaml`（或传入的路径/字典/条目列表；都没有时回退到会话的采集端参考，见第 13 节），**评估规则不变**（`abs_scale.evaluate_scale`），只做：
 
 | 点选来源 `pick_source` | 处理 |
 |---|---|
@@ -233,3 +233,63 @@ python -m insight_mapping.p15.absacc marker-sheet [--paper A4|A3] [--ids 0,1,2,3
 ## 12. 打印标记页（`marker-sheet`）
 
 简易方案用的 A4/A3 页：`DICT_4X4_50` 的 ArUco 标记（黑色外框名义 A4 120 mm / A3 200 mm，白边 ≥ 25 %）、一个**黑色十字靶心**（测量端点）、100 mm 校验黑杠、实测边长填写行。300 dpi PNG + 多页 PDF。名义尺寸**不是参考**：必须用钢尺量打印后的黑色外框（4 边 × 2 次）作为 `size_m`（`fiducial_board` 条目，`size_u_m` 约 0.5 mm）。
+
+
+---
+
+## 13. 与采集端 `extras/reference/reference.yaml` 的对接（P1.7.1）
+
+采集控制台（`insight-capture reference` / 参考数据编辑器）把操作员的独立量测写到 `<会话>/extras/reference/reference.yaml`（`schema_version: 1`，旁边是 `reference.yaml.sha256`）。该文件是**录制侧**的规范格式；建图侧的 `items[]` 格式（`abs_ref`）仍是**评估侧**格式，评估规则一字未改。适配器 `insight_mapping/p15/abs_capref.py` 把前者转成 `ReferenceSet`，因此控制台里填的参考可直接用于 `absacc` / `evaluate_run`；已录制的会话没有 `extras/` 时一切照旧（空集合，NOT EVALUATED）。
+
+### 13.1 字段映射
+
+| 采集端 | 建图端 `RefItem` | 说明 |
+|---|---|---|
+| `kind: distance` / `length` | `type: distance_points` | |
+| `kind: height` / `plane_distance` | `type: distance_points`，`params.candidate_type = kind` | 与回溯表一致：地面—天花板高度、面—面距离都是两个地图点之间的长度。建图侧的 `plane_distance`（传感器到平面的激光距离，用于深度精度）**不会**由采集数据生成 |
+| `kind: angle` / `coordinate` / `custom`，单位 `deg`/`rad`，`value` 为列表，未知单位 | 不转换 → `meta.capture.skipped`（含 id、kind、原因） | 不能用于长度/尺度评估；**列出，不静默丢弃** |
+| `value` + `unit`（mm/cm/m） | `value`（米） | |
+| `uncertainty`（同单位 1σ） | `u`（米） | 缺失/≤0 → 由 `validate_item` 拒收，**不设默认值**；< 0.5 mm 仅警告（疑似单位写错） |
+| `method` + 顶层 `instrument.name`；`instrument.accuracy` | `instrument`（`method (name)`）；准确度文本进 `params.instrument_accuracy_text` | |
+| —（采集端没有等级） | `grade`：仪器文本为空 → D；匹配可溯源词（激光/钢卷尺/全站仪…，`TRACEABLE_WORDS`）→ 声明 A；其他已写明的仪器 → 声明 B | 随后由原有 `validate_item` 判定：估计字样（about/约/估计/目测…，查 `method`+`description`+`notes`）→ D；u 过粗 → 降 B/C；A 的 u 须 ≤ 0.3 % 或 2 mm。证据不足从不假设 A/B；未改的控制台模板示例（`example_A_B`，1000 mm）一律拒收 |
+| `description` + `notes` | `notes`（外加 `[capture-v1 <id>]`） | |
+| `id`、`kind`、`unit`、`value`、`uncertainty`、`points`、`markers` | `params.capture_*` | 溯源 |
+
+### 13.2 关联（尺度评估需要地图上的两个点）
+
+采集端 `validate()` 忽略未知键，所以在每条 measurement 上可加可选扩展键 `map:`（控制台编辑器是 YAML 文本，直接写即可）：
+
+* `map: {measurement_id: "m3"}`：关联建图控制台里的测量 id（`measurements.json`），端点取自该测量，选取噪声与 `pick_source` 权重照常。
+* `map: {a: [x,y,z], b: [x,y,z]}`：直接给 VIO 世界系（米）的两个地图点（`params.a_map/b_map`）。
+* `map: {camera_displacement: true}` + `markers: [s1, s2]`：**仅当操作员明确声明**卷尺量的是相机在两次事件标记之间走过的距离时，才生成 `trajectory_length` 条目：取 `extras/markers.jsonl` 两条标记的相机 header 时间戳（优先 `vio`，其次 `rgb`/`stereo_left`/`depth`；加上标记里的 `age_ms`），在该 run 的 `trajectory.csv` 上插值位置。这是**轨迹/VIO 尺度**，不是地图表面距离（条目 notes 与报告里都有标注），且 `trajectory_length` 永远不会产生 EVALUATED 的全图结论（最多 INDICATIVE）。时间戳落在轨迹范围外 → 不关联。
+* 只写了 `markers: [s1, s2]` 而没有声明：标记只给出按键时刻的相机位姿，不是被触点位置 → 不生成条目，视为**未关联**。
+* 都没有：条目保留，标记 `unlinked`（`params.usable_for_scale=false`，原因 “no map link: pick the same two points in the console and link by measurement id, or add map:”）；评估时进入 `excluded`、`reference_capture.unlinked` 与 `missing`，**不计入**尺度。唯一例外是沿用原有规则：控制台测量的 label 恰好等于该条 id 时按 label 关联。
+
+### 13.3 完整性
+
+`reference.yaml` 按 `reference.yaml.sha256`（`sha256sum` 格式，文件字节的 SHA-256）校验，且 `session_id` 必须等于会话目录名（对 run 评估时还要等于 run 的 `dataset_id`）。校验不过或没有校验和文件 → **所有条目仍列出，但全部不可用**（D 级语义，problems 写明原因）。文件不在 `extras/reference/` 规范位置时，需要旁边有 `.sha256`，或与会话里的规范文件逐字节相同；`--no-checksum`（`verify_checksum=False`）是显式放弃校验。会话目录只读，适配器与 CLI 从不向其中写任何文件。
+
+### 13.4 发现顺序（`evaluate_run`，`references is None`）
+
+1. 显式 `references` 参数 / `--reference`（映射格式或采集格式，自动识别：`schema_version: 1` + `measurements`）；
+2. `<run_dir>/reference.yaml`（同样两种格式均可）；
+3. run 所属会话的 `<sessions_root>/<会话>/extras/reference/reference.yaml`。会话 id 取 `run.json`/`mapping_report.json` 的 `dataset_id`/`session_id`，其次 run 名前缀；`sessions_root` = kwarg `sessions_root` / `--sessions-root` > 环境变量 `MAPPING_SESSIONS_ROOT` / 控制台配置 > `~/motion_datasets/mapping/sessions`。
+
+结果里的 `reference_source_file`、`reference_format`（`mapping` | `capture-v1`，没有参考为 `null`）、`reference_discovery` 说明用了哪一个；`reference_capture` 含 `integrity`、`skipped`、`unlinked`、`unusable`。没有可用 A/B 条目时措辞不变：NOT EVALUATED。
+
+### 13.5 命令
+
+```
+absacc check-reference <会话>/extras/reference/reference.yaml      # 两种格式都可；会打印 skipped / unlinked / 完整性问题
+absacc import-capture-reference <会话目录> [--run <run_dir>] [--out FILE] [--no-checksum] [--force]
+                                                                   # 写映射格式 reference.yaml（默认 <run_dir>/reference.yaml，已存在需 --force）
+                                                                   # 保留溯源：source、source_sha256、capture_ids、capture_import.{skipped,unlinked}
+absacc evaluate-run <run_dir> [--reference F] [--sessions-root D] [--no-checksum]
+```
+
+### 13.6 不支持 / 限制
+
+* `angle`、`coordinate`、`custom` 及 `deg`/`rad` 单位：只列出，不参与评估；采集端用 `coordinate` 记录的靶点坐标目前没有地图侧用途。
+* 未关联的条目（见 13.2）；只有 `markers` 而无 `map:` 声明的条目。
+* 传感器到平面的激光距离（深度精度）、`fiducial_board`：采集格式里没有对应字段，仍用建图格式的 `reference.yaml`。
+* 等级不在采集格式内，只能由仪器文本 + u 推导；控制台不会让操作员选 A/B。

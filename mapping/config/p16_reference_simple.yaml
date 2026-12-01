@@ -2,6 +2,8 @@
 # Copy to <run_dir>/reference.yaml (or anywhere), fill in YOUR READINGS, then:
 #     python -m insight_mapping.p15.absacc check-reference reference.yaml
 #     python -m insight_mapping.p15.absacc evaluate-run <run_dir> --reference reference.yaml
+# The capture console's own reference (<session>/extras/reference/reference.yaml, schema_version 1) is also accepted by all absacc commands: see docs/P15_ABSOLUTE_ACCURACY.md section 13
+#   (link its items with `map: {measurement_id: ...}`; convert with `absacc import-capture-reference <session_dir> --run <run_dir>`).
 # The same fields exist as CSV columns (config/p16_record_form.csv, imported with `absacc retro-import`).
 # Procedure, naming, claims:  docs/P16_CAPTURE_SIMPLE.md   (numbers/thresholds of the full protocol: docs/P16_CAPTURE_FULL.md)
 #

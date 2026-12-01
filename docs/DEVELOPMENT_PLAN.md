@@ -9,10 +9,16 @@
 | M3 端到端：手持扫描 → 点云/网格 → 查看/测距/导出 | 完成（Web 控制台） |
 | M4 nvblox GPU 融合 | 未做（由自研分块 CUDA TSDF 替代；P2 再评估） |
 
+## P1.7.1 — 协议统一（完成）
+
+- 根目录协议以采集端实测 v0.4 为基础重写：`docs/DATA_CONTRACT.md`、`schemas/session_manifest.schema.json`（对应 manifest `0.3-draft`）、`config/insight9_topics.yaml`（fw 2.1.5 实测话题表）。
+- `tools/validate_manifest.py` 校验整个会话（schema、布局、SHA256SUMS、话题角色、`extras/`），只读；四组真实录制全部通过。
+- `extras/reference/reference.yaml`（采集端写）与计算端绝对精度工具的参考数据导入接口统一（协议 §8，`mapping/docs/P15_ABSOLUTE_ACCURACY.md`）。
+
 ## 遗留（不在 P1 范围）
 
 - 绝对精度未验证：需要独立实测参考（`mapping/docs/P16_CAPTURE_SIMPLE.md` / `P16_CAPTURE_FULL.md`）。
-- 数据协议（`docs/DATA_CONTRACT.md`、`schemas/`、`config/insight9_topics.yaml`）仍是 Phase 0 草案，与采集端实测的 `capture/DATA_CONTRACT.md`（v0.4）和实际 manifest（0.3-draft）不一致，需要在 `main` 上统一。
+- 协议中标 `[?]` 的项（深度单位、IMU 轴向、VIO 位姿语义、相机时间同步）需要厂商信息或实验。
 - 两端 UI 设计令牌对齐、薄物体/边缘由原生深度决定的限制、非流形边等见 `mapping/README.md` §11。
 
 ## 规则

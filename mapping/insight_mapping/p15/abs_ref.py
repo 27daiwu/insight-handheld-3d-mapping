@@ -228,19 +228,28 @@ class ReferenceSet:
                 "file_problems": self.file_problems}
 
 
-def load_reference(path_or_obj) -> ReferenceSet:
-    """Load YAML/JSON reference file (or an already parsed dict) and validate every item."""
+def load_reference(path_or_obj, *, session_dir=None, run_dir=None, verify_checksum: bool = True) -> ReferenceSet:
+    """Load YAML/JSON reference file (or an already parsed dict) and validate every item.
+    P1.7.1: the capture console's format (``schema_version: 1`` + ``measurements:``, see abs_capref) is auto-detected and converted; the extra keyword
+    arguments only matter for that format (session directory for the session_id check / marker lookup, run directory for trajectory range checks,
+    ``verify_checksum`` for reference.yaml.sha256)."""
     if isinstance(path_or_obj, dict):
-        d, src = path_or_obj, "<dict>"
+        d, src, fpath = path_or_obj, "<dict>", None
     else:
         p = Path(path_or_obj)
+        if p.is_dir():                                                    # a capture session directory
+            from . import abs_capref
+            return abs_capref.load_capture_reference(p, verify_checksum=verify_checksum, run_dir=run_dir)
         txt = p.read_text()
         if p.suffix.lower() in (".yaml", ".yml"):
             import yaml
             d = yaml.safe_load(txt)
         else:
             d = json.loads(txt)
-        src = str(p)
+        src, fpath = str(p), p
+    if isinstance(d, dict) and d.get("schema_version") == 1 and isinstance(d.get("measurements"), list) and "items" not in d and "references" not in d:
+        from . import abs_capref
+        return abs_capref.load_capture_reference(fpath if fpath is not None else d, verify_checksum=verify_checksum, session_dir=session_dir, run_dir=run_dir)
     fp = []
     if not isinstance(d, dict):
         raise ValueError("reference file must be a mapping with keys dataset_id, items")
@@ -255,6 +264,7 @@ def load_reference(path_or_obj) -> ReferenceSet:
         fp.append(f"duplicate item id '{k}'")
     meta = {k: v for k, v in d.items() if k not in ("items", "references")}
     meta["_source"] = src
+    meta.setdefault("_format", "mapping")
     return ReferenceSet(str(d.get("dataset_id", "")), items, meta, fp)
 
 
@@ -281,6 +291,14 @@ def items_from_measurements(measurements, dataset_id="", default_pick_note="cons
 def check_report(rs: ReferenceSet) -> dict:
     s = rs.summary()
     s["ok_for_absolute"] = bool(rs.usable) and not rs.file_problems
+    cap = rs.meta.get("capture") or {}
+    imp = rs.meta.get("capture_import") or {}
+    if cap or imp:                       # P1.7.1: capture-console reference (direct or imported): what could not be used for scale evaluation, and why
+        s["reference_format"] = rs.meta.get("_format", "mapping")
+        s["capture"] = {"integrity": cap.get("integrity") or rs.meta.get("source_integrity"), "source_sha256": rs.meta.get("source_sha256"),
+                        "skipped": cap.get("skipped", imp.get("skipped", [])),
+                        "unlinked": cap.get("unlinked", imp.get("unlinked", [])) or [{"id": i.id, "reason": i.params.get("unlinked_reason")}
+                                                                                      for i in rs.items if i.params.get("capture_unlinked")]}
     s["verdict"] = ("reference usable (best grade %s): absolute evaluation possible for item types %s" % (s["best_usable_grade"], sorted({i.type for i in rs.usable}))
                     if rs.usable else "NO usable reference (need grade A/B item with stated uncertainty) -> absolute accuracy NOT EVALUATED")
     return s

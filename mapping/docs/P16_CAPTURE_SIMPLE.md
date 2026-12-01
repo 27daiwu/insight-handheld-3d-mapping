@@ -148,6 +148,8 @@ python -m insight_mapping.p15.absacc evaluate-run <run_dir> --json --out accurac
 ```
 `retro-import` 也用于新采集（同一流程）；`check-reference` 可单独校验 YAML。
 
+**也可以直接在采集控制台录入**（P1.7.1）：采集控制台的「参考数据」编辑器（`insight-capture reference <会话> --set FILE`）把读数存进 `<会话>/extras/reference/reference.yaml`（`kind` 用 `distance`/`length`/`height`/`plane_distance`，`unit` mm/cm/m，`uncertainty` 是你的 1σ、与 `unit` 同单位，`method` 写仪器）。建图侧自动识别：`absacc check-reference`、`evaluate-run`（找不到 `<run>/reference.yaml` 时回退到该会话的 extras/reference）、`absacc import-capture-reference <会话目录> --run <run_dir>`。**两点怎么对应到地图**：在每条 measurement 里加 `map: {measurement_id: "<建图控制台测量 id>"}`（或 `map: {a: [x,y,z], b: [x,y,z]}`）；没有 `map:` 的条目会被保留但标记“未关联”、不计入尺度——在建图控制台点同样的两点后再补上测量 id。`angle`/`coordinate`/`custom` 不参与长度评估。细则见 P15_ABSOLUTE_ACCURACY.md 第 13 节。
+
 ---
 
 ## 9. 对已有会话（scale_test / room_loop）的回溯实测

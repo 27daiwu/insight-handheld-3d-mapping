@@ -1,7 +1,7 @@
-# Mapping-side topic resolution.  config/insight9_topics.yaml (owned by main) is still PROVISIONAL
-# (verified:false), so the mapping node resolves logical streams from the Session manifest
-# `streams[]` (role + topic name) with these patterns.  Override per run with --topic-map.
-# Explicit `overrides` win over patterns.  Once main verifies real topic names, trim this file.
+# Mapping-side topic resolution for the legacy generic loader (insight_mapping.session / cli).  The product pipeline (p14/p15) resolves streams
+# from the manifest topics[] roles and the real fw 2.1.5 names (see config/insight9_topics.yaml, docs/DATA_CONTRACT.md); this file only serves
+# older/other sessions.  Override per run with --topic-map.  Explicit `overrides` win over patterns.
+# (kept for the legacy loader; trim when it is retired)
 overrides: {}          # e.g. {rgb: /insight/rgb/image_raw, vio_100hz: /insight/vio_100hz}
 patterns:
   rgb:        {role: image,  regex: "rgb|color"}

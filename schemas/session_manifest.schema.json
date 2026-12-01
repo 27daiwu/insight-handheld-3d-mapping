@@ -1,145 +1,77 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/27daiwu/insight-handheld-3d-mapping/schemas/session_manifest.schema.json",
+  "$id": "insight-handheld-mapping/session_manifest",
   "title": "Insight Handheld Mapping Session Manifest",
-  "description": "Contract version 1.0.0-draft. Maintained on main only.",
+  "description": "manifest.json as written by capture (schema_version 0.3-draft; DATA_CONTRACT v0.4). Describes the fields consumers may rely on. Unknown fields are allowed everywhere (capture adds fields additively); the validator reports those it does not know as info only.",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "session_id", "recording", "environment", "streams", "storage", "integrity", "calibration"],
+  "required": ["schema_version", "session_id", "status", "tool", "camera", "time", "topics", "bag"],
   "properties": {
-    "schema_version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[A-Za-z0-9.]+)?$"},
-    "session_id": {"type": "string", "pattern": "^session_[A-Za-z0-9_\\-]+$"},
-    "label": {"type": "string"},
-    "recording": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["state", "start_time_utc"],
-      "properties": {
-        "state": {"enum": ["recording", "finalized"]},
-        "start_time_utc": {"type": "string", "format": "date-time"},
-        "end_time_utc": {"type": "string", "format": "date-time"},
-        "duration_s": {"type": "number", "minimum": 0},
-        "ros_start_stamp_ns": {"type": "integer"},
-        "ros_end_stamp_ns": {"type": "integer"},
-        "clock_sync_note": {"type": "string"}
-      },
-      "if": {"properties": {"state": {"const": "finalized"}}},
-      "then": {"required": ["end_time_utc", "duration_s", "ros_start_stamp_ns", "ros_end_stamp_ns"]}
+    "contract": {"type": "string"},
+    "schema_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?(-[A-Za-z0-9.]+)?$", "description": "Known: 0.3-draft"},
+    "session_id": {"type": "string", "pattern": "^[0-9]{8}_[0-9]{6}(_[A-Za-z0-9_.\\-]+)?$", "description": "Equals the session directory name"},
+    "status": {"enum": ["recording", "complete", "stopped_abnormal", "recovered", "finalize_failed"], "description": "Consumers accept only complete (recovered after review)"},
+    "stop_reason": {"type": ["string", "null"]},
+    "tool": {
+      "type": "object", "required": ["name", "version"],
+      "properties": {"name": {"type": "string"}, "version": {"type": "string"}, "git": {"type": ["string", "null"]}}
     },
-    "environment": {
+    "host": {
       "type": "object",
-      "additionalProperties": false,
-      "required": ["camera", "ros", "dds", "host"],
       "properties": {
-        "camera": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["model", "firmware_version", "config"],
-          "properties": {
-            "model": {"const": "Insight 9"},
-            "serial": {"type": "string"},
-            "firmware_version": {"type": "string"},
-            "config": {"type": "object", "description": "Effective camera configuration snapshot (read-only capture)."}
-          }
-        },
-        "ros": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["distro", "rmw_implementation"],
-          "properties": {
-            "distro": {"type": "string"},
-            "rmw_implementation": {"type": "string"}
-          }
-        },
-        "dds": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["vendor"],
-          "properties": {
-            "vendor": {"type": "string"},
-            "version": {"type": "string"},
-            "qos_profile": {"type": "string"}
-          }
-        },
-        "host": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["hostname", "os", "recorder_version"],
-          "properties": {
-            "hostname": {"type": "string"},
-            "os": {"type": "string"},
-            "cpu": {"type": "string"},
-            "recorder_version": {"type": "string"}
-          }
+        "hostname": {"type": "string"}, "os": {"type": "string"}, "kernel": {"type": "string"}, "python": {"type": "string"}, "wsl": {"type": "boolean"},
+        "ros": {"type": "object", "properties": {"distro": {"type": "string"}, "domain_id": {"type": ["string", "integer"]}, "rmw_effective": {"type": ["string", "null"]}}}
+      }
+    },
+    "camera": {
+      "type": "object", "required": ["model", "firmware", "prefix"],
+      "properties": {
+        "model": {"type": "string"}, "firmware": {"type": ["string", "null"]}, "firmware_baseline": {"type": ["string", "null"]},
+        "profile": {"type": "string"}, "profile_verified": {"type": "boolean"}, "prefix": {"type": "string"},
+        "api_snapshot": {"type": ["object", "null"]}
+      }
+    },
+    "time": {
+      "type": "object", "required": ["start_utc", "start_wall_ns"],
+      "properties": {
+        "start_utc": {"type": "string"}, "start_wall_ns": {"type": "integer"}, "end_utc": {"type": ["string", "null"]},
+        "duration_s": {"type": ["number", "null"], "minimum": 0}, "first_msg_recv_ns": {"type": ["integer", "null"]}, "last_msg_recv_ns": {"type": ["integer", "null"]},
+        "note": {"type": "string"}
+      }
+    },
+    "depth": {"type": "object", "properties": {"enabled": {"type": ["boolean", "null"]}, "note": {"type": ["string", "null"]}}},
+    "topics": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "required": ["role", "name", "type", "required", "count"],
+        "properties": {
+          "role": {"type": "string", "description": "rgb, stereo_left, stereo_right, depth, imu, vio, rgb_info, stereo_left_info, stereo_right_info, tf_static, extra (see config/insight9_topics.yaml)"},
+          "name": {"type": "string", "pattern": "^/"}, "type": {"type": "string", "pattern": "^[A-Za-z0-9_]+/msg/[A-Za-z0-9_]+$"},
+          "pub_count": {"type": ["integer", "null"]}, "offered_qos": {"type": ["string", "null"]},
+          "reference_hz": {"type": ["number", "null"]}, "required": {"type": "boolean"}, "frame_id": {"type": ["string", "null"]},
+          "count": {"type": "integer", "minimum": 0},
+          "recv_first_ns": {"type": ["integer", "null"]}, "recv_last_ns": {"type": ["integer", "null"]},
+          "stamp_first_ns": {"type": ["integer", "null"]}, "stamp_last_ns": {"type": ["integer", "null"]},
+          "measured_stamp_rate_hz": {"type": ["number", "null"]}, "measured_mean_rate_hz": {"type": ["number", "null"]}, "measured_recv_rate_hz": {"type": ["number", "null"]},
+          "est_missing_msgs": {"type": ["integer", "null"]}, "bytes": {"type": ["integer", "null"]}
         }
       }
     },
-    "storage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["format", "bag_path"],
+    "bag": {
+      "type": "object", "required": ["dir", "storage", "files"],
       "properties": {
-        "format": {"enum": ["mcap", "sqlite3"]},
-        "bag_path": {"type": "string", "default": "bag"},
-        "compression": {"type": "string"},
-        "fallback_reason": {"type": "string", "description": "Required when format is sqlite3."}
-      },
-      "if": {"properties": {"format": {"const": "sqlite3"}}},
-      "then": {"required": ["fallback_reason"]}
-    },
-    "streams": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["topic", "role", "msg_type", "message_count", "measured_rate_hz"],
-        "properties": {
-          "topic": {"type": "string"},
-          "role": {"enum": ["image", "depth", "camera_info", "imu", "vio", "tf", "tf_static", "other"]},
-          "msg_type": {"type": "string"},
-          "frame_id": {"type": "string"},
-          "message_count": {"type": "integer", "minimum": 0},
-          "measured_rate_hz": {"type": "number", "minimum": 0},
-          "nominal_rate_hz": {"type": "number", "minimum": 0},
-          "width": {"type": "integer", "minimum": 1},
-          "height": {"type": "integer", "minimum": 1},
-          "encoding": {"type": "string"},
-          "first_stamp_ns": {"type": "integer"},
-          "last_stamp_ns": {"type": "integer"},
-          "dropped_messages": {"type": "integer", "minimum": 0},
-          "drop_estimation_method": {"type": "string"}
-        },
-        "if": {"properties": {"role": {"enum": ["image", "depth"]}}},
-        "then": {"required": ["width", "height", "encoding"]}
+        "dir": {"const": "bag"}, "storage": {"enum": ["sqlite3", "mcap"]}, "max_bag_size": {"type": ["integer", "null"]},
+        "compression": {"type": ["string", "null"]}, "files_glob": {"type": "string"},
+        "files": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["name", "size"], "properties": {"name": {"type": "string"}, "size": {"type": "integer", "minimum": 0}}}},
+        "size_bytes": {"type": "integer", "minimum": 0}, "metadata_present": {"type": "boolean"}, "recorder_rc": {"type": ["integer", "null"]}
       }
     },
-    "calibration": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["files"],
-      "properties": {
-        "files": {"type": "array", "items": {"type": "string"}}
-      }
-    },
-    "integrity": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["status", "total_messages", "dropped_messages"],
-      "properties": {
-        "status": {"enum": ["complete", "incomplete", "corrupt"]},
-        "total_messages": {"type": "integer", "minimum": 0},
-        "expected_messages": {"type": "integer", "minimum": 0},
-        "dropped_messages": {"type": "integer", "minimum": 0},
-        "missing_required_streams": {"type": "array", "items": {"type": "string"}},
-        "file_checksums": {
-          "type": "object",
-          "description": "Relative path -> sha256 hex.",
-          "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-        },
-        "warnings": {"type": "array", "items": {"type": "string"}}
-      }
-    },
-    "extensions": {"type": "object", "description": "Only place for non-contract fields."}
-  }
+    "disk": {"type": "object"},
+    "preflight": {"type": "object", "properties": {"exit_code": {"type": ["integer", "null"]}, "warnings": {"type": "array", "items": {"type": "string"}}}},
+    "events": {"type": "array", "items": {"type": "object", "required": ["t", "level", "msg"]}},
+    "contract_snapshot": {
+      "type": "object", "required": ["dir", "files"],
+      "properties": {"dir": {"const": "contract"}, "files": {"type": "object", "additionalProperties": {"type": "object", "required": ["sha256"], "properties": {"sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "bytes": {"type": "integer"}}}}}
+    }
+  },
+  "additionalProperties": true
 }

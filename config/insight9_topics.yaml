@@ -1,47 +1,96 @@
-# Insight 9 topic expectations for capture and validation.
-# PROVISIONAL: topic names/types/QoS are NOT yet verified against hardware.
-# Capture side confirms on real device (read-only) and proposes changes to main.
-# Contract: docs/DATA_CONTRACT.md. Do not edit from feature branches.
-version: 1
-verified: false
+# Insight 9 topic profile (protocol level) — firmware 2.1.5, ROS 2 Humble.
+# Normative for tools/validate_manifest.py (required roles / names / types) and for consumers that resolve streams by role.
+# Values are the compact, consumer-facing extract of capture/config/topics_v2.1.5.yaml (spec:) and capture/DATA_CONTRACT.md (v0.4), which carry the evidence.
+# Change the capture profile first, then update this file on main; `tools/validate_manifest.py --check-profile` reports drift.
+#
+# `verified`: true = observed on fw 2.1.5 in >= 2 independent runs with name+type+frame_id consistent (DATA_CONTRACT marks V/O/?).
+# `required`: a session without this role (or with 0 messages) is incomplete for reconstruction. depth is required=false (it can be switched off on the camera).
+version: 2
+profile: insight9-v2.1.5
+verified: false                     # file level: stays false until every required role is verified and a native-Ubuntu run exists
+firmware: "2.1.5"
 ros_distro: humble
-rmw_implementation: rmw_fastrtps_cpp
+ros_domain_id: 9
+prefix: /camera/camera
 storage:
-  preferred: mcap
-  fallback: sqlite3
+  default: sqlite3                  # storage of all delivered sessions; MCAP is an opt-in recording mode (readers must handle both)
+  supported: [sqlite3, mcap]
 timestamps:
-  preserve_original: true
-topics:
-  - name: /insight/left/image_raw        # TBD
-    role: image
-    msg_type: sensor_msgs/msg/Image
+  header_stamp: camera boot clock (seconds since camera boot, untouched)
+  bag_time: host wall clock at reception
+  rule: use header.stamp for continuity / loss / synchronisation; never derive loss from bag receive time
+roles:
+  rgb:
+    name: /camera/camera/color/image_rect_raw/compressed
+    type: sensor_msgs/msg/CompressedImage
     required: true
-  - name: /insight/right/image_raw       # TBD
-    role: image
-    msg_type: sensor_msgs/msg/Image
+    nominal_hz: 30
+    frame_id: camera_camera_rgb
+    verified: true
+  stereo_left:
+    name: /camera/camera/infra1/image_rect_raw
+    type: sensor_msgs/msg/Image
     required: true
-  - name: /insight/left/camera_info      # TBD
-    role: camera_info
-    msg_type: sensor_msgs/msg/CameraInfo
+    nominal_hz: 30
+    frame_id: camera_camera_left
+    verified: true
+  stereo_right:
+    name: /camera/camera/infra2/image_rect_raw
+    type: sensor_msgs/msg/Image
     required: true
-  - name: /insight/right/camera_info     # TBD
-    role: camera_info
-    msg_type: sensor_msgs/msg/CameraInfo
+    nominal_hz: 30
+    frame_id: camera_camera_right
+    verified: true
+  depth:
+    name: /camera/camera/depth/image_rect_raw
+    type: sensor_msgs/msg/Image
+    required: false
+    nominal_hz: 15
+    frame_id: camera_camera_depth
+    verified: false
+  imu:
+    name: /camera/camera/imu
+    type: sensor_msgs/msg/Imu
     required: true
-  - name: /insight/imu                   # TBD
-    role: imu
-    msg_type: sensor_msgs/msg/Imu
+    nominal_hz: 400
+    frame_id: camera_camera_imu_optical
+    verified: true
+  vio:
+    name: /camera/camera/vio_100hz
+    type: geometry_msgs/msg/PoseStamped
     required: true
-  - name: /insight/vio/odometry          # TBD
-    role: vio
-    msg_type: nav_msgs/msg/Odometry
+    nominal_hz: 100
+    frame_id: world
+    verified: false
+  rgb_info:
+    name: /camera/camera/color/camera_info
+    type: sensor_msgs/msg/CameraInfo
     required: true
-  - name: /tf
-    role: tf
-    msg_type: tf2_msgs/msg/TFMessage
+    nominal_hz: 30
+    frame_id: camera_camera_rgb
+    verified: true
+  stereo_left_info:
+    name: /camera/camera/infra1/camera_info
+    type: sensor_msgs/msg/CameraInfo
     required: true
-  - name: /tf_static
-    role: tf_static
-    msg_type: tf2_msgs/msg/TFMessage
+    nominal_hz: 30
+    frame_id: camera_camera_left
+    verified: true
+  stereo_right_info:
+    name: /camera/camera/infra2/camera_info
+    type: sensor_msgs/msg/CameraInfo
     required: true
-    qos: {durability: transient_local}
+    nominal_hz: 30
+    frame_id: camera_camera_right
+    verified: true
+  # depth_info: no such topic on fw 2.1.5 (depth is registered to the LEFT IR camera, DEV-DEPTH-FRAME); consumers use stereo_left_info.
+tf_static:
+  name: /tf_static
+  type: tf2_msgs/msg/TFMessage
+  required: true
+  qos: reliable/transient_local
+  note: 5 static edges rooted at camera_camera_left; /tf is not published on fw 2.1.5 and /static_tf (guide v1.2.0) does not exist
+extras:                              # recorded with --include-extra (default in the delivered sessions); not required
+  - {name: /camera/camera/vio_image,     type: geometry_msgs/msg/PoseStamped,               note: "30 Hz, stamped like the camera frames (preferred VIO source for reconstruction)"}
+  - {name: /camera/camera/vio_image_cov, type: geometry_msgs/msg/PoseWithCovarianceStamped, note: "30 Hz"}
+  - {name: /camera/camera/vio_status,    type: std_msgs/msg/String,                         note: "1 Hz, latched; TRACKING / TRACKING_STATIC / ..."}

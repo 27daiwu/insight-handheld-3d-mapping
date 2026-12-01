@@ -21,7 +21,7 @@
 Insight 9 ──ROS 2 Humble / Fast DDS──▶ [采集端 · Ultra 7 笔记本]  capture/
                                             │ rosbag2 + manifest + quality_report + SHA256SUMS
                                             ▼
-                                     会话目录 Session  （docs/DATA_CONTRACT.md；capture/DATA_CONTRACT.md 为实测版）
+                                     会话目录 Session  （docs/DATA_CONTRACT.md v0.4；capture/DATA_CONTRACT.md 为实测证据版）
                                             │ rsync / U 盘 / NAS
                                             ▼
                                   [计算端 · RTX 4090 台式机]  mapping/
@@ -32,9 +32,9 @@ Insight 9 ──ROS 2 Humble / Fast DDS──▶ [采集端 · Ultra 7 笔记本
 capture/    采集端（独立可运行；自带 README、使用说明、START 脚本）
 mapping/    计算端（独立可运行；install.sh / start.sh / stop.sh / status.sh）
 docs/       总体架构、数据协议（main 维护）、开发计划
-schemas/    会话 manifest 的 JSON Schema（草案）
-config/     话题期望配置（草案；采集端实测版在 capture/config/）
-tools/      协议工具：manifest 校验、分支边界检查
+schemas/    会话 manifest 的 JSON Schema（对应 manifest 0.3-draft）
+config/     协议级话题表 insight9_topics.yaml（fw 2.1.5 实测；采集端详细版在 capture/config/）
+tools/      协议工具：会话校验 validate_manifest.py、分支边界检查
 tests/      协议级测试占位（各端测试代码只保留在本地，不入库）
 datasets/   本地会话存放（git 忽略）
 ```
@@ -80,6 +80,18 @@ cd capture && ./start.sh          # 打开 http://127.0.0.1:8080
 3. 手持扫描建议：慢速移动、同一表面多角度多次观测、避开纯白无纹理墙面、细物体要近（目标在图像上宽度 ≥ 7 px）。
 4. 录制结束自动**交付**：生成 `quality_report.json`、`SHA256SUMS`、`delivery.json`、`contract/` 快照；可开启“自动质量检测”做丢帧/间隔/时钟诊断。会话异常（Recorder 崩溃、磁盘不足、SHA256 不符、质量报告 FAIL）一律标 FAILED，原始 bag 与日志保留。
 5. 命令行等价操作：`capture/insight-capture preflight|record|stop|inspect|deliver|monitor|replay|open`（见 `capture/README.md`）。
+
+### 数据协议与会话校验
+
+采集端与计算端只通过会话目录交互，规范见 `docs/DATA_CONTRACT.md`（v0.4，基于采集端实测）。校验一个或多个会话（只读，系统 Python 即可，不需要 `jsonschema`）：
+
+```bash
+tools/validate_manifest.py ~/motion_datasets/mapping/sessions/*/        # schema、目录布局、SHA256SUMS、话题角色、extras/
+tools/validate_manifest.py --no-sha --json <会话目录>                   # 跳过校验和（快）/ 机器可读，含 mapping_ready
+tools/validate_manifest.py --check-profile                              # 协议话题表与采集端配置是否漂移
+```
+
+**支持范围**：Insight 9 固件 2.1.5、话题前缀 `/camera/camera`、manifest `0.3-draft`、rosbag2 sqlite3 或 MCAP；已用 `scale_test`、`wall_test`、`room_loop`、`test_object_pc` 四组真实录制验证（均通过，无 `extras/`）。其他固件/命名空间不支持。可选的 `extras/`（事件标记、`reference/reference.yaml` 独立参考测量）由采集端控制台写入，计算端的绝对精度工具直接读取；没有 `extras/` 的旧录制仍然完全可用。
 
 ## 6. 数据传输与离线三维重建
 
@@ -143,7 +155,7 @@ cd mapping
 | 任务显示 `failed: interrupted` | 服务被中断/重启：直接重新提交，缓存仍在 |
 | 磁盘满 | `mapping/scripts/mapping_clean.sh --list`，再加 `--apply` 删除旧运行/缓存（默认只预览；从不删除原始会话） |
 | 墙面起伏、薄物体/细边缺失 | 主要来自原生立体深度：白墙 5–6 mm 起伏、宽度 < 约 7 px（≈ 23 mm × 距离[m]）的物体难以恢复；采集时靠近、多角度、避开纯白墙。这不是后处理参数能修复的 |
-| 想知道绝对精度 | 目前**未评估**。按 `mapping/docs/P16_CAPTURE_SIMPLE.md`（卷尺 + 激光测距仪，约 30 分钟）补测参考后，用 `absacc` 工具评估；估计值不能当作真值 |
+| 想知道绝对精度 | 目前**未评估**。按 `mapping/docs/P16_CAPTURE_SIMPLE.md`（卷尺 + 激光测距仪，约 30 分钟）补测参考；在采集端控制台录入的参考（`extras/reference/reference.yaml`）会被计算端的 `absacc` 工具直接读取；估计值不能当作真值 |
 
 ### 测试与验收操作流程（无需测试代码）
 
@@ -165,7 +177,7 @@ cd mapping
 | 网格质量 | `mapping/docs/P15_MESH_QUALITY.md`、`mapping/docs/P16_VISUAL_QUALITY.md` |
 | 绝对精度与下一轮采集 | `mapping/docs/P15_ABSOLUTE_ACCURACY.md`、`P16_CAPTURE_SIMPLE.md`、`P16_CAPTURE_FULL.md` |
 | 采集端使用/接口/数据规范 | `capture/使用说明_视觉建图控制台.md`、`capture/WEB_CONSOLE_API.md`、`capture/DATA_CONTRACT.md` |
-| 总体架构与数据协议（草案） | `docs/ARCHITECTURE.md`、`docs/DATA_CONTRACT.md`、`docs/DEVELOPMENT_PLAN.md` |
+| 总体架构与数据协议 | `docs/ARCHITECTURE.md`、`docs/DATA_CONTRACT.md`（v0.4）、`docs/DEVELOPMENT_PLAN.md`；`schemas/`、`config/insight9_topics.yaml`、`tools/validate_manifest.py` |
 
 ## 11. 分支与维护约定
 

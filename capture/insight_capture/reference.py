@@ -16,7 +16,10 @@ Schema (version 1) - deliberately small:
       description: "wall corner A to corner B"
       markers: [1, 2]               # optional: markers.jsonl seq numbers this measurement refers to
       points: ["A", "B"]            # optional free names
-      notes: ""                     # optional"""
+      notes: ""                     # optional
+Unknown keys are ignored here on purpose.  The mapping-side accuracy tools read the optional extension key
+      map: {measurement_id: "m3"}   # console measurement id, or {a: [x,y,z], b: [x,y,z]} in VIO world metres (docs/DATA_CONTRACT.md section 8)
+to link an item to the two map points it was measured between; items without such a link are recorded but not used for the scale evaluation."""
 from __future__ import annotations
 
 import hashlib

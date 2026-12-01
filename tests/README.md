@@ -1,4 +1,3 @@
 # tests/
 
-Protocol-level contract tests, owned by `main`. Feature branches must not modify this directory.
-Planned: schema self-check, example-manifest validation (`tests/fixtures/`).
+协议级测试占位。测试代码只保留在本地（不入库）；协议校验请用 `tools/validate_manifest.py <会话目录>`（只读）。
